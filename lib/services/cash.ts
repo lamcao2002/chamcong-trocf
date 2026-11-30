@@ -22,6 +22,7 @@ import { addDays } from '@/lib/engine/time';
 import { formatDate, formatMoney } from '@/lib/format';
 import type { CashCloseInput, CashListQuery, CashReceiveInput, CashReviewInput } from '@/lib/validation/cash';
 import { actorOf } from './actor';
+import { attachPhotos, discardDetached, photoViews, readPhoto, storePhoto } from './cash-photos';
 import { currentShift } from './inventory';
 import { canKeepStock } from './inventory-stock';
 import { notify } from './notifications';
@@ -60,20 +61,33 @@ function editableUntil({ status, closedAt }: Pick<ClosingRow, 'status' | 'closed
   return now < until ? until : null;
 }
 
-/** Sổ kèm số tờ, các khoản chi và tên người; `remaining` là tiền để lại cho ca sau. */
-async function withDetail(db: Reader, rows: readonly QueryRow[], now: Date) {
+/**
+ * Sổ kèm số tờ, các khoản chi, ảnh và tên người; `remaining` là tiền để lại cho ca sau. `canSeePhotos`
+ * chọn sổ nào người xem được thấy ảnh phiếu POS.
+ */
+async function withDetail(
+  db: Reader,
+  rows: readonly QueryRow[],
+  now: Date,
+  canSeePhotos: (closing: ClosingRow) => boolean = () => true,
+) {
   const ids = rows.map(({ closing }) => closing.id);
-  const [counts, expenses] =
+  const visible = new Set(
+    rows.filter(({ closing }) => canSeePhotos(closing)).map(({ closing }) => closing.id),
+  );
+  const [counts, expenses, photosOf] = await Promise.all([
     ids.length === 0
-      ? [[], []]
-      : await Promise.all([
-          db.select().from(cashClosingCounts).where(inArray(cashClosingCounts.closingId, ids)),
-          db
-            .select()
-            .from(cashExpenses)
-            .where(inArray(cashExpenses.closingId, ids))
-            .orderBy(asc(cashExpenses.sortOrder)),
-        ]);
+      ? []
+      : db.select().from(cashClosingCounts).where(inArray(cashClosingCounts.closingId, ids)),
+    ids.length === 0
+      ? []
+      : db
+          .select()
+          .from(cashExpenses)
+          .where(inArray(cashExpenses.closingId, ids))
+          .orderBy(asc(cashExpenses.sortOrder)),
+    photoViews(db, ids, (id) => visible.has(id)),
+  ]);
   return rows.map(({ closing, receiverName, closerName, reviewerName, collectorName }) => ({
     ...closing,
     receiverName,
@@ -99,6 +113,7 @@ async function withDetail(db: Reader, rows: readonly QueryRow[], now: Date) {
     expenses: expenses
       .filter((row) => row.closingId === closing.id)
       .map(({ id, amount, reason }) => ({ id, amount, reason })),
+    ...photosOf(closing.id),
   }));
 }
 
@@ -252,11 +267,12 @@ async function writeClose(tx: Tx, ctx: AuthContext, closing: ClosingRow, input: 
       diff,
       envelope: input.envelope,
       note: input.note,
-      photoCount: input.photoCount,
+      photoCount: input.photoIds.length,
       status: 'submitted',
     })
     .where(eq(cashClosings.id, closing.id))
     .returning();
+  await attachPhotos(tx, closing.id, input.photoIds, now);
   await tx.delete(cashClosingCounts).where(eq(cashClosingCounts.closingId, closing.id));
   await tx.delete(cashExpenses).where(eq(cashExpenses.closingId, closing.id));
   const noted = DENOMINATIONS.filter((value) => (counts[value] ?? 0) > 0);
@@ -282,7 +298,7 @@ async function writeClose(tx: Tx, ctx: AuthContext, closing: ClosingRow, input: 
     entity: 'cash_closing',
     entityId: closing.id,
     before: closing,
-    after: { ...after, counts, expenses: input.expenses },
+    after: { ...after, counts, expenses: input.expenses, photoIds: input.photoIds },
   });
   return after!;
 }
@@ -295,37 +311,68 @@ function assertEditable(closing: ClosingRow, now: Date) {
   }
 }
 
-/** Chốt két của ca đang làm; pha chế nào trong ca cũng chốt được, một người chốt cho cả ca. */
-export async function closeCash(ctx: AuthContext, input: CashCloseInput, now: Date = new Date()) {
-  return getDb().transaction(async (tx) => {
-    const shift = await cashShift(tx, ctx, now);
-    const [closing] = await tx
-      .select()
-      .from(cashClosings)
-      .where(sameShift(ctx.company.id, shift.date, shift.shiftId))
-      .for('update');
-    if (!closing) throw new ApiError(409, 'Nhận két đầu ca trước khi chốt');
-    assertEditable(closing, now);
-    return writeClose(tx, ctx, closing, input, now);
-  });
+/** Sổ của ca đang làm, khoá để ghi; pha chế nào trong ca cũng chốt được, một người chốt cho cả ca. */
+async function currentClosing(tx: Tx, ctx: AuthContext, now: Date) {
+  const shift = await cashShift(tx, ctx, now);
+  const [closing] = await tx
+    .select()
+    .from(cashClosings)
+    .where(sameShift(ctx.company.id, shift.date, shift.shiftId))
+    .for('update');
+  if (!closing) throw new ApiError(409, 'Nhận két đầu ca trước khi chốt');
+  assertEditable(closing, now);
+  return closing;
 }
 
-/** Người chốt sửa sổ của mình khi quản trị yêu cầu sửa (kể cả đã hết ca), hoặc trong 10 phút đầu. */
+/** Sổ mình đã chốt, khoá để sửa: khi quản trị yêu cầu sửa (kể cả đã hết ca), hoặc trong 10 phút đầu. */
+async function myClosing(tx: Tx, ctx: AuthContext, id: string, now: Date) {
+  const [closing] = await tx
+    .select()
+    .from(cashClosings)
+    .where(and(eq(cashClosings.id, id), eq(cashClosings.closerId, ctx.employee.id)))
+    .for('update');
+  if (!closing) throw notFound('sổ chốt ca');
+  assertEditable(closing, now);
+  return closing;
+}
+
+/** Chốt két của ca đang làm; gửi lại trong 10 phút là sửa. */
+export async function closeCash(ctx: AuthContext, input: CashCloseInput, now: Date = new Date()) {
+  const after = await getDb().transaction(async (tx) =>
+    writeClose(tx, ctx, await currentClosing(tx, ctx, now), input, now),
+  );
+  await discardDetached(after.id, now);
+  return after;
+}
+
+/** Người chốt sửa sổ của mình. */
 export async function updateMyCash(
   ctx: AuthContext,
   id: string,
   input: CashCloseInput,
   now: Date = new Date(),
 ) {
+  const after = await getDb().transaction(async (tx) =>
+    writeClose(tx, ctx, await myClosing(tx, ctx, id, now), input, now),
+  );
+  await discardDetached(after.id, now);
+  return after;
+}
+
+/**
+ * Gửi một ảnh phiếu POS trước khi chốt: không có `closingId` là sổ của ca đang làm, có là sổ mình chốt
+ * đang sửa. Ảnh chỉ thuộc sổ khi lần chốt hoặc sửa sau đó chọn nó.
+ */
+export async function uploadCashPhoto(
+  ctx: AuthContext,
+  closingId: string | null,
+  file: FormDataEntryValue | null,
+  now: Date = new Date(),
+) {
+  const photo = await readPhoto(file);
   return getDb().transaction(async (tx) => {
-    const [closing] = await tx
-      .select()
-      .from(cashClosings)
-      .where(and(eq(cashClosings.id, id), eq(cashClosings.closerId, ctx.employee.id)))
-      .for('update');
-    if (!closing) throw notFound('sổ chốt ca');
-    assertEditable(closing, now);
-    return writeClose(tx, ctx, closing, input, now);
+    const closing = closingId ? await myClosing(tx, ctx, closingId, now) : await currentClosing(tx, ctx, now);
+    return storePhoto(tx, ctx, closing, photo);
   });
 }
 
@@ -346,7 +393,8 @@ export async function listMyCash(ctx: AuthContext, now: Date = new Date()) {
     .orderBy(desc(cashClosings.date), desc(cashClosings.receivedAt))
     .limit(MY_LIMIT);
   // Chỉ người chốt sửa được sổ; người nhận két chỉ xem
-  return (await withDetail(db, rows, now)).map((row) => ({ ...row, isCloser: row.closerId === me }));
+  const closings = await withDetail(db, rows, now, (closing) => closing.closerId === me);
+  return closings.map((row) => ({ ...row, isCloser: row.closerId === me }));
 }
 
 // ——— Quản trị viên ———

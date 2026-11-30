@@ -20,6 +20,19 @@ export async function apiRequest<T extends object = object>(
   }
 }
 
+/** Gửi form có file (multipart); không đặt content-type để trình duyệt tự thêm boundary. */
+export async function apiUpload<T extends object = object>(
+  url: string,
+  form: FormData,
+): Promise<ApiResult<T>> {
+  try {
+    const response = await fetch(url, { method: 'POST', body: form });
+    return (await response.json()) as ApiResult<T>;
+  } catch {
+    return { ok: false, error: CONNECTION_ERROR };
+  }
+}
+
 /** Tải file từ API về máy; lỗi trả về như `apiRequest` để hiện thành toast. */
 export async function downloadFile(url: string): Promise<ApiResult<object>> {
   try {

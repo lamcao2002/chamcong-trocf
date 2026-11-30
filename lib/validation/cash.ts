@@ -23,12 +23,12 @@ export const cashCloseSchema = z.object({
   ),
   envelope: cash.default(0),
   note: optionalText(500),
-  /** Số ảnh phiếu POS đã chọn; ảnh chưa được gửi lên tới khi có nơi lưu. */
-  photoCount: z
-    .number()
-    .int()
+  /** Ảnh phiếu POS đã gửi lên qua `/app/cash/photos`; ảnh của sổ không có trong danh sách thì bị xoá. */
+  photoIds: z
+    .array(z.string().uuid('Ảnh không hợp lệ'))
     .min(MIN_PHOTOS, 'Chụp ảnh phiếu báo cáo từ máy POS')
-    .max(MAX_PHOTOS, `Tối đa ${MAX_PHOTOS} ảnh`),
+    .max(MAX_PHOTOS, `Tối đa ${MAX_PHOTOS} ảnh`)
+    .refine((ids) => new Set(ids).size === ids.length, 'Ảnh bị trùng'),
 });
 
 export const cashReviewSchema = z

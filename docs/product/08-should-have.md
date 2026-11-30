@@ -311,10 +311,13 @@ Quyết định đã chốt (30/11/2026), thay sổ giấy "Ca · Đầu ca · D
 - **Một két cho cả quán, mỗi ngày mỗi ca một sổ** (`cash_closings`, ca theo lần VÀO CA như kiểm kê). Chỉ nhân viên giữ vị trí **Pha chế** đang trong ca nhận, chốt két; một người chốt cho cả ca.
 - **Nhận két**: đầu ca theo sổ trước = **tổng thực − phong bì** của sổ chốt gần nhất. Đếm khác thì nhập số đếm và **lý do lệch giao ca**; sổ tính từ số đếm thật. Chưa có sổ trước thì nhập đầu ca.
 - **Chốt két**: doanh thu **tiền mặt** (vào két) và **chuyển khoản** (chỉ ghi nhận), các khoản **chi** (số tiền, lý do), **số tờ 9 mệnh giá** 500.000 → 1.000, **phong bì** (tiền cất riêng, mặc định 0, không vượt tổng thực), ảnh phiếu báo cáo POS (ít nhất 1, tối đa 3), ghi chú. Tự tính **Tổng** = đầu ca + tiền mặt − chi, **Tổng thực** = Σ mệnh giá × số tờ, **Lệch** = tổng thực − tổng, **Còn lại trong két** = tổng thực − phong bì. **Lệch khác 0 bắt buộc ghi chú**, chỉ ghi nhận, không gợi ý phạt.
-- **Ảnh POS** [tạm]: mới có giao diện chụp, xem trước trên máy và đếm số ảnh (`photo_count`); **chưa lưu ảnh lên hệ thống**, chờ chốt nơi lưu (đề xuất Supabase Storage, bucket riêng tư).
+- **Ảnh POS** (chốt 30/11/2026): lưu ở **Supabase Storage, bucket private `cash-photos`**, gói Free (1 GB). Ảnh **nén trên điện thoại** (cạnh dài 1600 px, JPEG 0,7, khoảng 200 KB) rồi gửi qua `POST /app/cash/photos` lúc bấm Chốt két / Lưu sổ; lần chốt gửi `photoIds`, ảnh của sổ không được chọn bị xoá. Server nhận diện ảnh theo byte đầu (JPEG, PNG, WebP), tối đa 2 MB. Xem bằng **link ký 10 phút**, chỉ Quản trị viên và người chốt.
+- **Giữ ảnh 3 tháng** tính từ lúc chốt: cron hằng đêm (`/api/internal/recompute`) xoá file, sổ giữ số liệu và ghi "Ảnh đã xoá theo hạn lưu 3 tháng". Ảnh gửi lên mà không sổ nào chọn thì xoá sau 24 giờ. Ước tính 1 quán khoảng 110 MB lúc nào cũng có.
+- Sổ chốt trước khi có nơi lưu chỉ có số ảnh (`photo_count`), hiện "N ảnh chụp trước khi có nơi lưu".
+- Máy local và CI không có Supabase thì ảnh lưu vào thư mục `.storage` (`lib/storage/local.ts`), link ký phát qua `/api/internal/files`. Chưa dùng cho ảnh bằng chứng phiếu phạt.
 - Người chốt **sửa trong 10 phút**; **chỉ Quản trị viên** xem trang `/app/so-chot-ca`, **Xác nhận** (khoá) hoặc **Yêu cầu sửa** (bắt buộc ghi chú, người chốt sửa rồi gửi lại, kể cả đã hết ca); người chốt nhận thông báo.
 - **Phong bì** đang cất tới khi **Quản trị viên bấm Đã thu** (ghi người, giờ thu); tab Phong bì có tổng đang cất.
 - Pha chế xem lại **sổ mình nhận két hoặc chốt** ở tab Tôi; lúc nhận ca chỉ thấy số giao két của ca liền trước (tổng thực, phong bì, còn lại, người chốt), không thấy khoản chi, ghi chú.
 - Xoá nhân viên thì giữ sổ (sổ tiền của quán), chỉ bỏ tên người.
-- Migration: `0014_cash_closings`.
+- Migration: `0014_cash_closings`, `0015_cash_photos`.
 

@@ -37,8 +37,17 @@ Thay `[YOUR-PASSWORD]` trong chuỗi bằng mật khẩu DB. Nếu mật khẩu 
 | `DATABASE_URL_DIRECT` | trống / dev 5432 | staging 5432 | (Sprint 4) |
 | `APP_TIMEZONE` | `Asia/Ho_Chi_Minh` | `Asia/Ho_Chi_Minh` | `Asia/Ho_Chi_Minh` |
 | `CRON_SECRET` | trống | không cần, cron chỉ chạy trên Production | chuỗi ngẫu nhiên từ 16 ký tự |
+| `SUPABASE_URL` | trống (ảnh lưu vào `.storage`) | `https://<ref>.supabase.co` của staging | của production |
+| `SUPABASE_SERVICE_ROLE_KEY` | trống | service role key của staging | của production |
 
 Vercel: **Project → Settings → Environment Variables**, chọn đúng scope *Preview* / *Production*. Tạo secret: `openssl rand -base64 48`.
+
+### Lưu ảnh (Supabase Storage)
+
+1. **Storage → New bucket**, tên `cash-photos`, **tắt Public bucket**. Làm trên cả staging và production.
+2. **Project Settings → API**: chép *Project URL* vào `SUPABASE_URL`, *service_role* (hoặc secret key) vào `SUPABASE_SERVICE_ROLE_KEY`. Khoá này có toàn quyền trên project: chỉ đặt ở Vercel và `.env.local`, không commit, không đặt biến `NEXT_PUBLIC_`.
+3. Ngoài `APP_ENV=local`, thiếu hai biến này thì gửi ảnh báo "Hệ thống chưa cấu hình nơi lưu ảnh".
+4. Gói Free có 1 GB lưu file, 5 GB tải xuống mỗi tháng chung cho cả tài khoản. Ảnh giữ 3 tháng rồi cron xoá; xem dung lượng ở **Organization → Usage**.
 
 ## 4. Chạy migration
 

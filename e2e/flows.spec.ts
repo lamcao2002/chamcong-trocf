@@ -798,6 +798,8 @@ test('pha chế nhận két, chốt két kèm phong bì và ảnh POS; Quản tr
       'base64',
     ),
   });
+  // Ảnh được nén ngay trên máy rồi mới hiện xem trước
+  await expect(sheet.getByRole('img', { name: 'Ảnh phiếu POS 1' })).toBeVisible();
   // Đếm 500.000đ khác sổ sách: phải ghi lý do
   await sheet.getByLabel('Ghi chú sổ chốt ca').fill('Thử chốt két');
   await sheet.getByRole('button', { name: /Chốt két$/ }).click();
@@ -807,7 +809,10 @@ test('pha chế nhận két, chốt két kèm phong bì và ảnh POS; Quản tr
   const admin = await adminPage(browser);
   await admin.goto('/app/so-chot-ca');
   await admin.getByRole('button', { name: new RegExp(`Sổ Ca ${staff.tag}`) }).click();
-  await expect(admin.getByText('1 ảnh (chưa lưu lên hệ thống)')).toBeVisible();
+  // Ảnh đã lưu lên hệ thống, mở được bằng link có hạn
+  const photo = admin.getByRole('dialog').getByRole('img', { name: 'Ảnh phiếu POS 1' });
+  await expect(photo).toBeVisible();
+  await expect.poll(() => photo.evaluate((img: HTMLImageElement) => img.naturalWidth)).toBeGreaterThan(0);
   await admin
     .getByRole('dialog')
     .getByRole('button', { name: /Xác nhận$/ })

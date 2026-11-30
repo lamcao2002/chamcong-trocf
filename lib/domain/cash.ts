@@ -11,6 +11,13 @@ export const MAX_CASH = 1_000_000_000;
 /** [Đề xuất] Ảnh phiếu báo cáo POS: ít nhất 1, tối đa 3 mỗi sổ. */
 export const MIN_PHOTOS = 1;
 export const MAX_PHOTOS = 3;
+/** Ảnh nén trên điện thoại trước khi gửi: cạnh dài 1600 px, JPEG chất lượng 0,7 (khoảng 200 KB). */
+export const PHOTO_MAX_SIDE = 1600;
+export const PHOTO_QUALITY = 0.7;
+/** Ảnh đã nén vượt mức này là ảnh lạ, từ chối. */
+export const MAX_PHOTO_BYTES = 2_000_000;
+/** Ảnh giữ chừng này tháng tính từ lúc chốt sổ, rồi cron xoá; sổ vẫn giữ số liệu. */
+export const PHOTO_RETENTION_MONTHS = 3;
 
 export type NoteCounts = Partial<Record<Denomination, number>>;
 
@@ -37,6 +44,13 @@ export const cashDiff = (counted: number, expected: number) => counted - expecte
 
 /** Tiền còn lại trong két sau khi cất phong bì: thành đầu ca của ca sau. */
 export const remainingCash = (counted: number, envelope: number) => counted - envelope;
+
+/** Sổ chốt trước mốc này thì ảnh đã quá hạn lưu. */
+export function photoExpiryCutoff(now: Date): Date {
+  const cutoff = new Date(now);
+  cutoff.setUTCMonth(cutoff.getUTCMonth() - PHOTO_RETENTION_MONTHS);
+  return cutoff;
+}
 
 /** Phong bì không âm và không vượt tiền đếm được. */
 export const envelopeFits = (counted: number, envelope: number) => envelope >= 0 && envelope <= counted;

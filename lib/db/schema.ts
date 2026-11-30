@@ -937,6 +937,29 @@ export const cashExpenses = pgTable(
   (t) => [index('cash_expenses_closing_idx').on(t.closingId)],
 ).enableRLS();
 
+/**
+ * Ảnh phiếu báo cáo POS của sổ chốt ca, file nằm ở bucket `cash-photos`. Ảnh gửi lên trước khi chốt;
+ * `attached_at` có khi sổ chốt hoặc sửa chọn ảnh đó, ảnh không được chọn thì xoá. Hết hạn lưu thì cron
+ * xoá file và ghi `deleted_at`, dòng giữ lại để sổ biết ảnh đã xoá theo hạn.
+ */
+export const cashPhotos = pgTable(
+  'cash_photos',
+  {
+    id: id(),
+    companyId: companyId(),
+    closingId: uuid('closing_id')
+      .notNull()
+      .references(() => cashClosings.id, { onDelete: 'cascade' }),
+    path: text('path').notNull(),
+    size: integer('size').notNull(),
+    uploadedBy: uuid('uploaded_by').references(() => employees.id),
+    attachedAt: timestamptz('attached_at'),
+    deletedAt: timestamptz('deleted_at'),
+    createdAt: createdAt(),
+  },
+  (t) => [unique('cash_photos_path_unique').on(t.path), index('cash_photos_closing_idx').on(t.closingId)],
+).enableRLS();
+
 /** Quy định phạt của quán: mỗi lần vi phạm quy ra số sẹo, số tiền hoặc cả hai. */
 export const penaltyRules = pgTable(
   'penalty_rules',

@@ -1,11 +1,12 @@
 'use client';
 
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Button, Drawer, Grid, Input, InputNumber, Tag } from 'antd';
+import { Button, Drawer, Grid, Image, Input, InputNumber, Tag } from 'antd';
 import { CameraOutlined, CloseOutlined, DeleteOutlined, PlusOutlined, SendOutlined } from '@ant-design/icons';
+import { PhotoList } from '@/components/common/PhotoList';
 import { useConfirmDiscard } from '@/components/common/useConfirmDiscard';
 import { useToast } from '@/components/common/useToast';
-import { apiRequest } from '@/lib/api/client';
+import { apiRequest, apiUpload } from '@/lib/api/client';
 import {
   cashDiff,
   countedTotal,
@@ -16,12 +17,14 @@ import {
   MAX_NOTES,
   MAX_PHOTOS,
   MIN_PHOTOS,
+  PHOTO_RETENTION_MONTHS,
   remainingCash,
   type NoteCounts,
 } from '@/lib/domain/cash';
 import { formatClock, formatDate, formatMoney, formatNumber } from '@/lib/format';
 import type { CashClosingView } from '@/lib/services/cash';
 import { themeCssVars, tokens } from '@/lib/theme/tokens';
+import { compressPhoto } from './compressPhoto';
 import styles from './EmployeeScreen.module.css';
 
 export const CASH_STATUS: Record<CashClosingView['status'], { label: string; color: string }> = {
@@ -68,7 +71,11 @@ function MoneyInput({
 }
 
 type Expense = { key: number; amount: number | null; reason: string };
-type Photo = { key: string; url: string };
+/** Ảnh đã lưu có `id`; ảnh mới chụp có `blob` đã nén, gửi lên lúc chốt rồi mới có `id`. */
+type Photo = { key: string; url: string | null; blob: Blob | null; id: string | null };
+
+const storedPhotos = (closing: CashClosingView): Photo[] =>
+  (closing.photos ?? []).map(({ id, url }) => ({ key: id, url, blob: null, id }));
 
 type Draft = {
   cashRevenue: number | null;
@@ -110,22 +117,25 @@ export function CashSheet({ closing, mode, brandColor, onClose, onChanged }: Cas
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [dirty, setDirty] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [compressing, setCompressing] = useState(false);
+  const [progress, setProgress] = useState<string | null>(null);
   const nextKey = useRef(0);
   const asking = useRef(false);
   const photoUrls = useRef<string[]>([]);
-  photoUrls.current = photos.map(({ url }) => url);
+  // Chỉ link xem trước của ảnh mới chụp là của trình duyệt, phải dọn
+  photoUrls.current = photos.flatMap(({ url, blob }) => (blob && url ? [url] : []));
 
   useEffect(() => {
     if (!closing) return;
     setDraft(draftOf(closing));
     photoUrls.current.forEach((url) => URL.revokeObjectURL(url));
-    setPhotos([]);
+    setPhotos(storedPhotos(closing));
     setErrors({});
     setDirty(false);
     nextKey.current = closing.expenses.length;
   }, [closing]);
 
-  // Ảnh chỉ nằm trên máy tới khi có nơi lưu: dọn link xem trước khi đóng sheet
+  // Dọn link xem trước của ảnh mới chụp khi đóng sheet
   useEffect(() => () => photoUrls.current.forEach((url) => URL.revokeObjectURL(url)), []);
 
   const totals = useMemo(() => {
@@ -157,7 +167,7 @@ export function CashSheet({ closing, mode, brandColor, onClose, onChanged }: Cas
     );
 
   const requestClose = async () => {
-    if (saving || asking.current) return;
+    if (saving || compressing || asking.current) return;
     if (dirty && editable) {
       asking.current = true;
       const confirmed = await confirm();
@@ -167,16 +177,53 @@ export function CashSheet({ closing, mode, brandColor, onClose, onChanged }: Cas
     onClose();
   };
 
-  const addPhotos = (files: FileList | null) => {
-    if (!files) return;
+  const addPhotos = async (files: File[]) => {
     const room = MAX_PHOTOS - photos.length;
-    const added = [...files]
-      .slice(0, room)
-      .map((file) => ({ key: `${file.name}-${file.lastModified}`, url: URL.createObjectURL(file) }));
     if (files.length > room) toast.error(`Tối đa ${MAX_PHOTOS} ảnh`);
+    setCompressing(true);
+    const added: Photo[] = [];
+    for (const file of files.slice(0, room)) {
+      try {
+        const blob = await compressPhoto(file);
+        nextKey.current += 1;
+        added.push({ key: `new-${nextKey.current}`, url: URL.createObjectURL(blob), blob, id: null });
+      } catch {
+        toast.error('Không đọc được ảnh, chụp lại');
+      }
+    }
+    setCompressing(false);
+    if (added.length === 0) return;
     setPhotos((current) => [...current, ...added]);
-    setErrors(({ photoCount: _cleared, ...rest }) => rest);
+    setErrors(({ photoIds: _cleared, ...rest }) => rest);
     setDirty(true);
+  };
+
+  /** Gửi ảnh mới chụp, giữ `id` để bấm lại sau lỗi không gửi lại; trả danh sách id hoặc null khi lỗi. */
+  const sendPhotos = async (): Promise<string[] | null> => {
+    const ids: string[] = [];
+    for (const [index, photo] of photos.entries()) {
+      if (photo.id) {
+        ids.push(photo.id);
+        continue;
+      }
+      setProgress(`Đang gửi ảnh ${index + 1}/${photos.length}`);
+      const form = new FormData();
+      form.append('file', photo.blob!, 'phieu-pos.jpg');
+      if (mode === 'history') form.append('closingId', closing.id);
+      const sent = await apiUpload<{ photo: { id: string } }>('/api/v1/app/cash/photos', form);
+      if (!sent.ok) {
+        setProgress(null);
+        setErrors(sent.fields ?? {});
+        toast.error(sent.error);
+        return null;
+      }
+      ids.push(sent.photo.id);
+      setPhotos((current) =>
+        current.map((row) => (row.key === photo.key ? { ...row, id: sent.photo.id } : row)),
+      );
+    }
+    setProgress(null);
+    return ids;
   };
 
   const submit = async () => {
@@ -189,14 +236,19 @@ export function CashSheet({ closing, mode, brandColor, onClose, onChanged }: Cas
     }
     if (!envelopeFits(totals.counted, envelope)) local.envelope = `Tối đa ${formatMoney(totals.counted)}`;
     if (totals.diff !== 0 && !draft.note.trim()) local.note = 'Ghi lý do lệch';
-    if (photos.length < MIN_PHOTOS && mode === 'current')
-      local.photoCount = 'Chụp ảnh phiếu báo cáo từ máy POS';
+    if (photos.length < MIN_PHOTOS) local.photoIds = 'Chụp ảnh phiếu báo cáo từ máy POS';
     if (Object.keys(local).length > 0) {
       setErrors(local);
       toast.error(Object.values(local)[0]!);
       return;
     }
 
+    setSaving(true);
+    const photoIds = await sendPhotos();
+    if (!photoIds) {
+      setSaving(false);
+      return;
+    }
     const body = {
       cashRevenue: draft.cashRevenue,
       transferRevenue: draft.transferRevenue,
@@ -204,10 +256,8 @@ export function CashSheet({ closing, mode, brandColor, onClose, onChanged }: Cas
       counts: Object.fromEntries(DENOMINATIONS.map((value) => [String(value), draft.counts[value] ?? 0])),
       envelope,
       note: draft.note.trim() || null,
-      // Sửa từ tab Tôi giữ số ảnh đã chụp lúc chốt nếu không chụp lại
-      photoCount: photos.length > 0 ? photos.length : Math.max(closing.photoCount, MIN_PHOTOS),
+      photoIds,
     };
-    setSaving(true);
     const result =
       mode === 'current'
         ? await apiRequest('/api/v1/app/cash/close', 'POST', body)
@@ -247,9 +297,10 @@ export function CashSheet({ closing, mode, brandColor, onClose, onChanged }: Cas
             shape="round"
             icon={<SendOutlined />}
             loading={saving}
+            disabled={compressing}
             onClick={() => void submit()}
           >
-            {closing.closedAt ? 'Lưu sổ' : 'Chốt két'}
+            {progress ?? (closing.closedAt ? 'Lưu sổ' : 'Chốt két')}
           </Button>
         ) : null
       }
@@ -421,53 +472,69 @@ export function CashSheet({ closing, mode, brandColor, onClose, onChanged }: Cas
       </dl>
 
       <h3 className={styles.invGroup}>Ảnh phiếu báo cáo POS</h3>
-      {mode === 'history' && closing.photoCount > 0 && photos.length === 0 ? (
-        <p className={styles.muted}>Lúc chốt đã chụp {closing.photoCount} ảnh.</p>
-      ) : null}
       {editable ? (
         <>
-          <div className={styles.cashPhotos}>
-            {photos.map(({ key, url }) => (
-              <div key={key} className={styles.cashPhoto}>
-                {/* Ảnh xem trước trên máy, chưa gửi lên hệ thống */}
-                {/* eslint-disable-next-line @next/next/no-img-element */}
-                <img src={url} alt="Ảnh phiếu POS" />
-                <button
-                  type="button"
-                  aria-label="Bỏ ảnh"
-                  onClick={() => {
-                    URL.revokeObjectURL(url);
-                    setPhotos((current) => current.filter((photo) => photo.key !== key));
-                  }}
-                >
-                  <CloseOutlined />
-                </button>
-              </div>
-            ))}
-            {photos.length < MAX_PHOTOS ? (
-              <label className={styles.cashPhotoAdd}>
-                <CameraOutlined />
-                <span>Chụp ảnh</span>
-                <input
-                  type="file"
-                  accept="image/*"
-                  capture="environment"
-                  multiple
-                  aria-label="Chụp ảnh phiếu POS"
-                  onChange={(event) => {
-                    addPhotos(event.target.files);
-                    event.target.value = '';
-                  }}
-                />
-              </label>
-            ) : null}
-          </div>
+          {closing.photos?.length === 0 && closing.photoCount > 0 && !closing.photosExpired ? (
+            <p className={styles.invHint}>Ảnh lúc chốt chưa được lưu lên hệ thống, chụp lại phiếu POS.</p>
+          ) : null}
+          <Image.PreviewGroup>
+            <div className={styles.cashPhotos}>
+              {photos.map(({ key, url, blob }, index) => (
+                <div key={key} className={styles.cashPhoto}>
+                  {url ? (
+                    <Image src={url} alt={`Ảnh phiếu POS ${index + 1}`} width={88} height={88} />
+                  ) : (
+                    <span className={styles.cashPhotoMissing}>Tải lại để xem</span>
+                  )}
+                  <button
+                    type="button"
+                    aria-label={`Bỏ ảnh ${index + 1}`}
+                    disabled={saving}
+                    onClick={() => {
+                      if (blob && url) URL.revokeObjectURL(url);
+                      setPhotos((current) => current.filter((photo) => photo.key !== key));
+                      setDirty(true);
+                    }}
+                  >
+                    <CloseOutlined />
+                  </button>
+                </div>
+              ))}
+              {photos.length < MAX_PHOTOS ? (
+                <label className={styles.cashPhotoAdd} aria-busy={compressing}>
+                  <CameraOutlined />
+                  <span>{compressing ? 'Đang nén…' : 'Chụp ảnh'}</span>
+                  <input
+                    type="file"
+                    accept="image/*"
+                    capture="environment"
+                    multiple
+                    disabled={compressing || saving}
+                    aria-label="Chụp ảnh phiếu POS"
+                    onChange={(event) => {
+                      const files = [...(event.target.files ?? [])];
+                      event.target.value = '';
+                      void addPhotos(files);
+                    }}
+                  />
+                </label>
+              ) : null}
+            </div>
+          </Image.PreviewGroup>
           <p className={styles.invHint}>
-            Tối đa {MAX_PHOTOS} ảnh. Ảnh hiện chỉ xem trên máy này, chưa lưu lên hệ thống (sẽ có sau).
+            Tối đa {MAX_PHOTOS} ảnh. Ảnh được thu nhỏ trước khi gửi, lưu {PHOTO_RETENTION_MONTHS} tháng.
           </p>
-          {errors.photoCount ? <p className={styles.invError}>{errors.photoCount}</p> : null}
+          {errors.photoIds ? <p className={styles.invError}>{errors.photoIds}</p> : null}
         </>
-      ) : null}
+      ) : (
+        <PhotoList
+          photos={closing.photos}
+          expired={closing.photosExpired}
+          count={closing.photoCount}
+          alt="Ảnh phiếu POS"
+          retentionMonths={PHOTO_RETENTION_MONTHS}
+        />
+      )}
 
       <label className={styles.fieldLabel}>Ghi chú{totals.diff !== 0 ? ' (bắt buộc khi lệch)' : ''}</label>
       <Input.TextArea

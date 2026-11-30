@@ -20,6 +20,7 @@ import {
   attendanceLogs,
   auditLogs,
   cashClosings,
+  cashPhotos,
   dayRecords,
   employeeLocations,
   employeePositions,
@@ -492,6 +493,7 @@ export async function deleteEmployee(ctx: AuthContext, id: string, { email }: Em
       .update(cashClosings)
       .set({ envelopeCollectedBy: null })
       .where(eq(cashClosings.envelopeCollectedBy, id));
+    await tx.update(cashPhotos).set({ uploadedBy: null }).where(eq(cashPhotos.uploadedBy, id));
     await tx.update(penalties).set({ by: null }).where(eq(penalties.by, id));
     await tx.update(penalties).set({ cancelledBy: null }).where(eq(penalties.cancelledBy, id));
     await tx.update(penaltyDismissals).set({ by: null }).where(eq(penaltyDismissals.by, id));

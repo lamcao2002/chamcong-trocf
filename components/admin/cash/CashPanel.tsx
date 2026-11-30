@@ -4,9 +4,10 @@ import { useState, useTransition } from 'react';
 import { useRouter } from 'next/navigation';
 import { Button, Card, Drawer, Empty, Flex, Grid, Input, Tabs, Tag, Typography } from 'antd';
 import { CheckOutlined, RollbackOutlined } from '@ant-design/icons';
+import { PhotoList } from '@/components/common/PhotoList';
 import { useToast } from '@/components/common/useToast';
 import { apiRequest } from '@/lib/api/client';
-import { DENOMINATIONS } from '@/lib/domain/cash';
+import { DENOMINATIONS, PHOTO_RETENTION_MONTHS } from '@/lib/domain/cash';
 import { vietnamToday } from '@/lib/domain/date';
 import { formatClock, formatDate, formatMoney, formatNumber } from '@/lib/format';
 import type { CashClosingView, CashListView } from '@/lib/services/cash';
@@ -341,7 +342,15 @@ export function CashPanel({ cash, initialTab }: CashPanelProps) {
                   <dt>Còn lại</dt>
                   <dd>{formatMoney(open.remaining ?? 0)}</dd>
                   <dt>Ảnh POS</dt>
-                  <dd>{open.photoCount} ảnh (chưa lưu lên hệ thống)</dd>
+                  <dd>
+                    <PhotoList
+                      photos={open.photos}
+                      expired={open.photosExpired}
+                      count={open.photoCount}
+                      alt="Ảnh phiếu POS"
+                      retentionMonths={PHOTO_RETENTION_MONTHS}
+                    />
+                  </dd>
                   {open.note ? (
                     <>
                       <dt>Ghi chú</dt>

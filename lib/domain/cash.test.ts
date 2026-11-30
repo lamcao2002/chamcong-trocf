@@ -1,5 +1,12 @@
 import { describe, expect, it } from 'vitest';
-import { cashDiff, countedTotal, envelopeFits, expectedTotal, remainingCash } from './cash';
+import {
+  cashDiff,
+  countedTotal,
+  envelopeFits,
+  expectedTotal,
+  photoExpiryCutoff,
+  remainingCash,
+} from './cash';
 
 /** Sổ giấy mẫu: Ca 2, đầu ca 893.000, không doanh thu, không chi. */
 const PAPER = { 200_000: 1, 100_000: 2, 50_000: 2, 20_000: 5, 10_000: 26, 5_000: 3, 2_000: 2, 1_000: 14 };
@@ -28,5 +35,14 @@ describe('sổ chốt ca', () => {
     expect(envelopeFits(893_000, 893_000)).toBe(true);
     expect(envelopeFits(893_000, 900_000)).toBe(false);
     expect(envelopeFits(893_000, -1)).toBe(false);
+  });
+
+  it('ảnh quá hạn lưu sau 3 tháng tính từ lúc chốt', () => {
+    expect(photoExpiryCutoff(new Date('2026-11-30T10:00:00Z')).toISOString()).toBe(
+      '2026-08-30T10:00:00.000Z',
+    );
+    expect(photoExpiryCutoff(new Date('2026-02-15T00:00:00Z')).toISOString()).toBe(
+      '2025-11-15T00:00:00.000Z',
+    );
   });
 });

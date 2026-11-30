@@ -1,5 +1,6 @@
+import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { COMPANY, api, auditCount, employeeBody, login, shiftBody, sql } from './helpers';
+import { BASE_URL, COMPANY, api, auditCount, employeeBody, login, shiftBody, sql } from './helpers';
 
 let admin: string;
 let manager: string;
@@ -41,22 +42,50 @@ const punchIn = ({ id }: Staff, shiftId: string) =>
     select company_id, id, ${new Date(Date.now() - 3_600_000)}, 'in', true, ${shiftId}
     from employees where id = ${id}`;
 
+/** Ảnh JPEG giả: server chỉ nhận diện theo byte đầu. */
+const jpeg = (fill = 1) => new Uint8Array([0xff, 0xd8, 0xff, 0xe0, ...Array<number>(200).fill(fill)]);
+
+/** Gửi ảnh phiếu POS: không có `closingId` là sổ của ca đang làm. */
+const upload = async ({ session }: Staff, closingId?: string, bytes: Uint8Array = jpeg()) => {
+  const form = new FormData();
+  form.append('file', new Blob([new Uint8Array(bytes)], { type: 'image/jpeg' }), 'phieu.jpg');
+  if (closingId) form.append('closingId', closingId);
+  const response = await fetch(`${BASE_URL}/api/v1/app/cash/photos`, {
+    method: 'POST',
+    headers: { cookie: session },
+    body: form,
+  });
+  return { status: response.status, body: (await response.json()) as Record<string, any> };
+};
+const photoId = async (staff: Staff, closingId?: string) => {
+  const sent = await upload(staff, closingId);
+  expect(sent.status).toBe(201);
+  return sent.body.photo.id as string;
+};
+
 const mine = async ({ session }: Staff) => (await api('GET', '/app/cash', { cookie: session })).body.cash;
 const receive = ({ session }: Staff, body: object = {}) =>
   api('POST', '/app/cash/receive', { cookie: session, body });
-const close = ({ session }: Staff, body: object = {}) =>
-  api('POST', '/app/cash/close', {
-    cookie: session,
+/** Chốt két; không truyền `photoIds` thì gửi một ảnh trước (gửi không được thì dùng id lạ). */
+const close = async (staff: Staff, body: object = {}) => {
+  let photoIds: string[] | undefined;
+  if (!('photoIds' in body)) {
+    const sent = await upload(staff);
+    photoIds = [sent.status === 201 ? sent.body.photo.id : randomUUID()];
+  }
+  return api('POST', '/app/cash/close', {
+    cookie: staff.session,
     body: {
       cashRevenue: 0,
       transferRevenue: 0,
       expenses: [],
       counts: PAPER,
       envelope: 0,
-      photoCount: 1,
+      photoIds,
       ...body,
     },
   });
+};
 const review = (id: string, body: object) =>
   api('POST', `/cash-closings/${id}/review`, { cookie: admin, body });
 const listed = async () => (await api('GET', '/cash-closings', { cookie: admin })).body.cash;
@@ -110,13 +139,14 @@ describe('sổ chốt ca', () => {
     await punchIn(second, shiftId);
     expect((await receive(second, { opening: 893_000 })).status).toBe(409);
 
-    expect((await close(first, { photoCount: 0 })).body.fields).toMatchObject({
-      photoCount: 'Chụp ảnh phiếu báo cáo từ máy POS',
+    expect((await close(first, { photoIds: [] })).body.fields).toMatchObject({
+      photoIds: 'Chụp ảnh phiếu báo cáo từ máy POS',
     });
     expect((await close(first, { envelope: 900_000 })).body.fields).toMatchObject({
       envelope: 'Tối đa 893.000đ',
     });
-    const closed = await close(second, { envelope: 500_000, photoCount: 2 });
+    const photoIds = [await photoId(second), await photoId(second)];
+    const closed = await close(second, { envelope: 500_000, photoIds });
     expect(closed.status).toBe(200);
     expect(closed.body.closing).toMatchObject({
       status: 'submitted',
@@ -201,7 +231,7 @@ describe('sổ chốt ca', () => {
       transferRevenue: 0,
       expenses: [],
       envelope: 0,
-      photoCount: 1,
+      photoIds: [await photoId(staff, closing.id)],
       ...exact(closing.opening),
     };
     const fixed = await api('PATCH', `/app/cash/closings/${closing.id}`, { cookie: staff.session, body });
@@ -267,5 +297,85 @@ describe('sổ chốt ca', () => {
     expect(await sql`select receiver_id, closer_id from cash_closings where id = ${closing.id}`).toEqual([
       { receiver_id: null, closer_id: null },
     ]);
+  });
+
+  it('ảnh phiếu POS: chỉ nhận ảnh, lưu kèm sổ, Quản trị viên và người chốt xem bằng link có hạn', async () => {
+    const receiver = await newStaff();
+    const shiftId = await newShift();
+    await punchIn(receiver, shiftId);
+    const { previous } = await mine(receiver);
+    const received = await receive(receiver, previous ? {} : { opening: 893_000 });
+    const closing = received.body.closing;
+    const closer = await newStaff();
+    await punchIn(closer, shiftId);
+
+    const text = await upload(closer, undefined, new TextEncoder().encode('<svg onload="x">'));
+    expect(text.status).toBe(400);
+    expect(text.body.fields).toEqual({ photoIds: 'Chỉ nhận ảnh JPEG, PNG hoặc WebP' });
+    const huge = await upload(closer, undefined, new Uint8Array(2_000_001).fill(0xff));
+    expect(huge.body.fields).toEqual({ photoIds: 'Ảnh quá lớn, chụp lại' });
+    // Sổ của người khác, hay sổ chưa từng chốt theo id: không thấy
+    expect((await upload(closer, closing.id)).status).toBe(404);
+
+    const uploads = await auditCount('cash_photo.upload');
+    const [keep, drop] = [await photoId(closer), await photoId(closer)];
+    expect(await auditCount('cash_photo.upload')).toBe(uploads + 2);
+    const other = await openShift();
+    const foreign = await photoId(other.staff);
+    expect(
+      (await close(closer, { ...exact(closing.opening), photoIds: [keep, foreign] })).body.fields,
+    ).toEqual({
+      photoIds: 'Ảnh không còn trên hệ thống, chụp lại',
+    });
+    expect((await close(closer, { ...exact(closing.opening), photoIds: [keep, drop] })).status).toBe(200);
+
+    const row = (await listed()).closings.find(({ id }: any) => id === closing.id);
+    expect(row).toMatchObject({ photoCount: 2, photosExpired: false });
+    expect(row.photos.map(({ id }: any) => id)).toEqual([keep, drop]);
+    const image = await fetch(`${BASE_URL}${row.photos[0].url}`);
+    expect(image.status).toBe(200);
+    expect(image.headers.get('content-type')).toBe('image/jpeg');
+    expect(new Uint8Array(await image.arrayBuffer())).toEqual(jpeg());
+    const forged = row.photos[0].url.replace(/s=[^&]+/, 's=sai');
+    expect((await fetch(`${BASE_URL}${forged}`)).status).toBe(404);
+
+    // Người nhận két không chốt: thấy sổ nhưng không thấy ảnh
+    const history = (await api('GET', '/app/cash/closings', { cookie: receiver.session })).body.closings;
+    expect(history.find(({ id }: any) => id === closing.id)).toMatchObject({ isCloser: false, photos: null });
+
+    // Sửa trong 10 phút, bỏ một ảnh: ảnh bỏ ra bị xoá cả file
+    const dropUrl = row.photos[1].url;
+    expect((await close(closer, { ...exact(closing.opening), photoIds: [keep] })).status).toBe(200);
+    expect((await fetch(`${BASE_URL}${dropUrl}`)).status).toBe(404);
+    const [dropped] = await sql`select attached_at, deleted_at from cash_photos where id = ${drop}`;
+    expect(dropped).toMatchObject({ attached_at: null, deleted_at: expect.any(Date) });
+    const mineNow = await mine(closer);
+    expect(mineNow.closing.photos.map(({ id }: any) => id)).toEqual([keep]);
+  });
+
+  it('cron xoá ảnh sổ chốt quá 3 tháng và ảnh gửi lên không dùng sau một ngày', async () => {
+    const { staff, closing } = await openShift();
+    const kept = await photoId(staff);
+    expect((await close(staff, { ...exact(closing.opening), photoIds: [kept] })).status).toBe(200);
+    const url = (await mine(staff)).closing.photos[0].url;
+    const next = await openShift();
+    const orphan = await photoId(next.staff);
+
+    await sql`update cash_closings set closed_at = now() - interval '3 months 1 day' where id = ${closing.id}`;
+    await sql`update cash_photos set created_at = now() - interval '25 hours' where id = ${orphan}`;
+    const expired = await auditCount('cash_photo.expire');
+    const response = await fetch(`${BASE_URL}/api/internal/recompute`, {
+      headers: { authorization: `Bearer ${process.env.CRON_SECRET ?? ''}` },
+    });
+    expect(response.status).toBe(200);
+    expect((await response.json()).photos).toBeGreaterThanOrEqual(2);
+    expect(await auditCount('cash_photo.expire')).toBeGreaterThan(expired);
+
+    expect((await fetch(`${BASE_URL}${url}`)).status).toBe(404);
+    const deleted =
+      await sql`select id from cash_photos where id in (${kept}, ${orphan}) and deleted_at is not null`;
+    expect(deleted).toHaveLength(2);
+    const row = (await listed()).closings.find(({ id }: any) => id === closing.id);
+    expect(row).toMatchObject({ photos: [], photosExpired: true, photoCount: 1 });
   });
 });

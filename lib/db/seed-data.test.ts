@@ -22,6 +22,7 @@ describe('schema', () => {
         'cash_closing_counts',
         'cash_closings',
         'cash_expenses',
+        'cash_photos',
         'companies',
         'day_records',
         'employee_locations',
