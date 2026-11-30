@@ -159,7 +159,7 @@ describe('nhân viên kiểm kê trong ca', () => {
     const glass = [{ itemId: items[0]!.id, counted: items[0]!.quantity, note: null }];
     expect((await submit(staff, glass, toolSheetId)).status).toBe(201);
     const view = await mine(staff);
-    expect(view.sheets.every(({ report }: any) => report?.status === 'pending')).toBe(true);
+    expect(view.sheets.every(({ reports }: any) => reports.kho?.status === 'pending')).toBe(true);
 
     const outsider = await newStaff();
     await punch(outsider, 'in');
@@ -182,9 +182,10 @@ describe('nhân viên kiểm kê trong ca', () => {
     expect((await submit(staff, lines)).status).toBe(201);
     expect((await submit(staff, lines)).status).toBe(409);
 
-    const { report } = (await mine(staff)).sheets[0];
+    const report = (await mine(staff)).sheets[0].reports.kho;
     expect(report).toMatchObject({
       sheetName: 'Quầy bar',
+      location: 'kho',
       status: 'pending',
       mismatchCount: 1,
       lineCount: 3,
@@ -327,5 +328,237 @@ describe('quản lý duyệt kiểm kê', () => {
       body: { decision: 'approve' },
     });
     expect(decided.status).toBe(404);
+  });
+});
+
+describe('kho, quầy và đơn kho', () => {
+  let baristaPosition: string;
+  let milk: { id: string; name: string };
+  let cup: { id: string; name: string };
+  let counterSheet: string;
+
+  const stockOf = async (id: string) =>
+    (
+      await sql`select quantity::float as stock, counter_quantity::float as counter
+        from inventory_items where id = ${id}`
+    )[0] as { stock: number; counter: number };
+  const movesOf = async (itemId: string) =>
+    (await api('GET', `/inventory/moves?itemId=${itemId}`, { cookie: admin })).body.moves as any[];
+  const barista = async () => newStaff(baristaPosition);
+  const sendRequest = ({ session }: Staff, body: object) =>
+    api('POST', '/app/inventory/requests', { cookie: session, body });
+  const decideRequest = (id: string, decision: 'approve' | 'reject') =>
+    api('POST', `/inventory/requests/${id}/decide`, { cookie: admin, body: { decision } });
+  const count = ({ session }: Staff, location: 'kho' | 'quay', lines: Line[]) =>
+    api('POST', '/app/inventory', { cookie: session, body: { sheetId: counterSheet, location, lines } });
+  const sheetOf = async (staff: Staff) =>
+    (await mine(staff)).sheets.find(({ id }: any) => id === counterSheet);
+
+  beforeAll(async () => {
+    const positions = (await api('GET', '/positions', { cookie: admin })).body.positions;
+    baristaPosition = positions.find(({ name }: any) => name === 'Pha chế').id;
+    const created = await api('POST', '/inventory/items', {
+      cookie: admin,
+      body: {
+        kind: 'nguyen_lieu',
+        name: `Sữa tươi ${unique('')}`,
+        unit: 'hộp',
+        quantity: 8,
+        counterUnit: 'ml',
+        perUnit: 1000,
+        counterQuantity: 450,
+        note: null,
+      },
+    });
+    expect(created.status).toBe(201);
+    milk = created.body.item;
+    cup = await addItem('Ly nhựa', 50, 'vat_dung');
+    const sheet = await api('POST', '/inventory/sheets', {
+      cookie: admin,
+      body: { name: 'Quầy pha chế', positionIds: [baristaPosition], itemIds: [cup.id, milk.id] },
+    });
+    counterSheet = sheet.body.sheet.id;
+  });
+
+  it('nguyên liệu có kho, quầy và hệ số; thêm, sửa số trong danh mục ghi lịch sử', async () => {
+    expect(milk).toMatchObject({ counterUnit: 'ml', perUnit: 1000, counterQuantity: 450 });
+    const plain = await addItem('Đường cát', 3, 'nguyen_lieu', 'gam');
+    expect(
+      await sql`select counter_unit, per_unit::float as per_unit from inventory_items where id = ${plain.id}`,
+    ).toEqual([{ counter_unit: 'gam', per_unit: 1 }]);
+    expect(await sql`select counter_unit from inventory_items where id = ${cup.id}`).toEqual([
+      { counter_unit: null },
+    ]);
+
+    const [added] = await movesOf(milk.id);
+    expect(added).toMatchObject({
+      type: 'sua_danh_muc',
+      stockAfter: 8,
+      counterAfter: 450,
+      note: 'Thêm vào danh mục',
+    });
+    const edit = await api('PATCH', `/inventory/items/${cup.id}`, {
+      cookie: admin,
+      body: { kind: 'vat_dung', name: cup.name, unit: 'cái', quantity: 48, note: null },
+    });
+    expect(edit.status).toBe(200);
+    expect((await movesOf(cup.id))[0]).toMatchObject({
+      type: 'sua_danh_muc',
+      stockDelta: -2,
+      stockAfter: 48,
+    });
+  });
+
+  it('chỉ Pha chế gửi được đơn kho; đơn chờ duyệt mới đổi số; quản lý tạo thì ghi luôn', async () => {
+    const waiter = await newStaff();
+    expect((await api('GET', '/app/inventory/requests', { cookie: waiter.session })).body).toMatchObject({
+      canRequest: false,
+      items: [],
+    });
+    const take = { type: 'lay_tu_kho', note: null, lines: [{ itemId: milk.id, quantity: 2 }] };
+    expect((await sendRequest(waiter, take)).status).toBe(403);
+
+    const staff = await barista();
+    const options = (await api('GET', '/app/inventory/requests', { cookie: staff.session })).body;
+    expect(options.canRequest).toBe(true);
+    expect(options.items.some(({ id }: any) => id === milk.id)).toBe(true);
+    const tooMany = await sendRequest(staff, { ...take, lines: [{ itemId: milk.id, quantity: 20 }] });
+    expect(tooMany.status).toBe(400);
+    expect(tooMany.body.fields['lines.0.quantity']).toContain('Kho chỉ còn 8');
+    const tool = await sendRequest(staff, { ...take, lines: [{ itemId: cup.id, quantity: 1 }] });
+    expect(tool.body.fields).toMatchObject({ 'lines.0.itemId': 'Chỉ nguyên liệu mới có kho, quầy' });
+
+    const sent = await sendRequest(staff, take);
+    expect(sent.status).toBe(201);
+    expect(await stockOf(milk.id)).toEqual({ stock: 8, counter: 450 });
+    expect((await decideRequest(sent.body.request.id, 'approve')).status).toBe(200);
+    expect(await stockOf(milk.id)).toEqual({ stock: 6, counter: 2450 });
+    expect((await movesOf(milk.id))[0]).toMatchObject({
+      type: 'lay_tu_kho',
+      stockDelta: -2,
+      counterDelta: 2000,
+      stockAfter: 6,
+      counterAfter: 2450,
+    });
+    const [note] =
+      await sql`select title from notifications where employee_id = ${staff.id} and kind = 'inventory'`;
+    expect(note!.title).toBe('Đơn lấy từ kho đã được duyệt');
+    expect(
+      (await api('DELETE', `/app/inventory/requests/${sent.body.request.id}`, { cookie: staff.session }))
+        .status,
+    ).toBe(409);
+
+    const pending = await sendRequest(staff, { ...take, type: 'nhap_kho' });
+    expect(
+      (await api('DELETE', `/app/inventory/requests/${pending.body.request.id}`, { cookie: staff.session }))
+        .status,
+    ).toBe(200);
+
+    const direct = await api('POST', '/inventory/requests', {
+      cookie: admin,
+      body: { type: 'nhap_kho', note: 'Nhà cung cấp A', lines: [{ itemId: milk.id, quantity: 4 }] },
+    });
+    expect(direct.status).toBe(201);
+    expect(direct.body.request.status).toBe('approved');
+    expect(await stockOf(milk.id)).toEqual({ stock: 10, counter: 2450 });
+  });
+
+  it('kiểm quầy ra Đã dùng, tính cả đơn còn chờ; duyệt cộng trừ chênh lệch nên đơn duyệt sau không tính hai lần', async () => {
+    const staff = await barista();
+    await punch(staff, 'in');
+    const before = await stockOf(milk.id);
+    const take = await sendRequest(staff, {
+      type: 'lay_tu_kho',
+      note: null,
+      lines: [{ itemId: milk.id, quantity: 1 }],
+    });
+    expect(take.status).toBe(201);
+
+    const sheet = await sheetOf(staff);
+    expect(sheet.hasCounter).toBe(true);
+    expect(sheet.lines.quay.map(({ id }: any) => id)).toEqual([milk.id]);
+    expect(sheet.lines.quay[0]).toMatchObject({ unit: 'ml', expected: before.counter + 1000 });
+    expect(sheet.lines.kho.find(({ id }: any) => id === milk.id).expected).toBe(before.stock - 1);
+
+    const counted = before.counter + 1000 - 800;
+    const sent = await count(staff, 'quay', [{ itemId: milk.id, counted, note: null }]);
+    expect(sent.status).toBe(201);
+    expect((await count(staff, 'quay', [{ itemId: milk.id, counted, note: null }])).status).toBe(409);
+    const report = (await sheetOf(staff)).reports.quay;
+    expect(report).toMatchObject({ location: 'quay', mismatchCount: 0 });
+    expect(report.lines[0]).toMatchObject({ used: 800, note: null });
+
+    expect((await decideRequest(take.body.request.id, 'approve')).status).toBe(200);
+    expect(
+      (
+        await api('POST', `/inventory/reports/${sent.body.report.id}/decide`, {
+          cookie: admin,
+          body: { decision: 'approve' },
+        })
+      ).status,
+    ).toBe(200);
+    expect(await stockOf(milk.id)).toEqual({ stock: before.stock - 1, counter: counted });
+    expect((await movesOf(milk.id))[0]).toMatchObject({
+      type: 'kiem_quay',
+      counterDelta: -800,
+      counterAfter: counted,
+    });
+
+    const other = await barista();
+    await punch(other, 'in');
+    const over = await count(other, 'quay', [{ itemId: milk.id, counted: counted + 50, note: null }]);
+    expect(over.status).toBe(400);
+    expect(over.body.fields).toEqual({ 'lines.0.note': 'Ghi lý do đếm dư' });
+  });
+
+  it('kiểm kho lệch phải có lý do; duyệt cộng trừ chênh lệch, không mất đơn nhập kho chen giữa', async () => {
+    const staff = await barista();
+    await punch(staff, 'in');
+    const { stock } = await stockOf(milk.id);
+    const lines = (counted: number, note: string | null): Line[] => [
+      { itemId: cup.id, counted: 48, note: null },
+      { itemId: milk.id, counted, note },
+    ];
+    expect((await count(staff, 'kho', lines(stock - 1, null))).body.fields).toEqual({
+      'lines.1.note': 'Ghi lý do lệch',
+    });
+    const sent = await count(staff, 'kho', lines(stock - 1, 'Hộp móp, đã bỏ'));
+    expect(sent.status).toBe(201);
+    await api('POST', '/inventory/requests', {
+      cookie: admin,
+      body: { type: 'nhap_kho', note: null, lines: [{ itemId: milk.id, quantity: 4 }] },
+    });
+    await api('POST', `/inventory/reports/${sent.body.report.id}/decide`, {
+      cookie: admin,
+      body: { decision: 'approve' },
+    });
+    expect((await stockOf(milk.id)).stock).toBe(stock - 1 + 4);
+    expect((await movesOf(milk.id))[0]).toMatchObject({
+      type: 'kiem_kho',
+      stockDelta: -1,
+      note: 'Hộp móp, đã bỏ',
+    });
+  });
+
+  it('lọc lịch sử theo loại; xoá pha chế đã có đơn kho thì lịch sử giữ, bỏ tên', async () => {
+    const takes = (await api('GET', `/inventory/moves?type=lay_tu_kho&itemId=${milk.id}`, { cookie: admin }))
+      .body.moves;
+    expect(takes.length).toBeGreaterThan(0);
+    expect(takes.every(({ type }: any) => type === 'lay_tu_kho')).toBe(true);
+
+    const body = employeeBody({ positionId: baristaPosition });
+    const createdStaff = await api('POST', '/employees', { cookie: admin, body });
+    const { id, pin } = createdStaff.body.employee;
+    const session = await login(body.email, 'app', COMPANY, pin);
+    const sent = await sendRequest(
+      { id, session },
+      { type: 'nhap_kho', note: null, lines: [{ itemId: milk.id, quantity: 1 }] },
+    );
+    await decideRequest(sent.body.request.id, 'approve');
+    const removed = await api('DELETE', `/employees/${id}`, { cookie: admin, body: { email: body.email } });
+    expect(removed.status).toBe(200);
+    expect(
+      await sql`select by from inventory_moves where item_id = ${milk.id} and type = 'nhap_kho' and by is null`,
+    ).not.toHaveLength(0);
   });
 });

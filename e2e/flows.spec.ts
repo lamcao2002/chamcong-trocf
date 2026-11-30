@@ -690,9 +690,76 @@ test('quản lý thêm món vào danh mục, tạo phiếu cho Phục vụ; nhâ
   await admin.getByRole('button', { name: new RegExp(staff.name) }).click();
   await expect(admin.getByRole('cell', { name: /Vỡ 2 ly khi rửa/ })).toBeVisible();
   await admin.getByRole('button', { name: 'Duyệt, cập nhật số' }).click();
-  await expect(admin.getByText('Đã duyệt, số hiện có đã cập nhật')).toBeVisible();
+  await expect(admin.getByText('Đã duyệt, số đã cập nhật')).toBeVisible();
   await admin.goto('/app/kiem-ke?tab=danh-muc');
   await expect(admin.getByRole('button', { name: `Sửa ${item}` })).toContainText('10');
+});
+
+test('pha chế lấy từ kho, quản lý duyệt; kiểm quầy ra Đã dùng; quản lý xem Lịch sử', async ({ browser }) => {
+  const api = await adminApi();
+  const staff = await newStaff(api, { position: 'Pha chế' });
+  await scheduleToday(api, staff);
+  const milk = `Sữa ${staff.tag}`;
+  const sheetName = `Quầy ${staff.tag}`;
+  const item = await api.post('/api/v1/inventory/items', {
+    data: {
+      kind: 'nguyen_lieu',
+      name: milk,
+      unit: 'hộp',
+      quantity: 5,
+      counterUnit: 'ml',
+      perUnit: 1000,
+      counterQuantity: 300,
+      note: null,
+    },
+  });
+  const itemId = (await item.json()).item.id as string;
+  const positions = (await (await api.get('/api/v1/positions')).json()).positions;
+  const barista = positions.find(({ name }: { name: string }) => name === 'Pha chế').id as string;
+  await api.post('/api/v1/inventory/sheets', {
+    data: { name: sheetName, positionIds: [barista], itemIds: [itemId] },
+  });
+
+  const phone = await staffPage(browser, staff);
+  await phone.goto('/m');
+  await phone.getByRole('button', { name: 'VÀO CA' }).click();
+  await expect(phone.getByText(/Đã vào ca lúc/)).toBeVisible();
+  await phone.getByRole('button', { name: 'Tạo đơn' }).click();
+  const sheet = phone.getByRole('dialog');
+  await sheet.getByRole('button', { name: 'Lấy từ kho' }).click();
+  await sheet.getByLabel('Nguyên liệu 1').click();
+  await phone.locator('.ant-select-item-option', { hasText: milk }).click();
+  await sheet.getByLabel('Số lượng').fill('1');
+  await expect(sheet.getByText('Quầy nhận 1000 ml')).toBeVisible();
+  await sheet.getByRole('button', { name: 'Gửi đơn' }).click();
+  await expect(phone.getByText('Đã gửi đơn kho, chờ quản lý duyệt')).toBeVisible();
+
+  const admin = await adminPage(browser);
+  await admin.goto('/app/kiem-ke?tab=don-kho');
+  await admin.getByRole('button', { name: new RegExp(`Lấy từ kho của ${staff.name}`) }).click();
+  await admin.getByRole('button', { name: 'Duyệt, cập nhật số' }).click();
+  await expect(admin.getByText('Đã duyệt, số kho, quầy đã cập nhật')).toBeVisible();
+
+  // Sổ sách quầy 300 + 1000 ml, đếm còn 500 thì đã dùng 800
+  await phone.reload();
+  await phone
+    .getByRole('region', { name: 'Kiểm kê' })
+    .getByRole('button', { name: new RegExp(`${sheetName} · Kiểm quầy`) })
+    .click();
+  await expect(phone.getByText('Sổ sách 1300 ml')).toBeVisible();
+  await phone.getByLabel(`Số đếm ${milk}`).fill('500');
+  await expect(phone.getByText('Đã dùng 800 ml')).toBeVisible();
+  await phone.getByRole('button', { name: /Gửi kiểm kê$/ }).click();
+  await expect(phone.getByText('Đã gửi kiểm kê')).toBeVisible();
+
+  await admin.goto('/app/kiem-ke?tab=lich-su');
+  const history = admin.getByRole('list', { name: 'Lịch sử biến động' });
+  await expect(
+    history
+      .getByRole('listitem')
+      .filter({ hasText: milk })
+      .getByText('Kho -1 hộp → 4 · Quầy +1000 ml → 1300'),
+  ).toBeVisible();
 });
 
 test('Quản trị viên thêm quy định rồi phạt kèm bằng chứng; nhân viên thấy sẹo ở tab Tôi; huỷ thì gạch ngang', async ({

@@ -634,8 +634,22 @@ export const auditLogs = pgTable(
 const quantity = (name: string) => numeric(name, { precision: 12, scale: 2, mode: 'number' });
 
 export const inventoryKindEnum = pgEnum('inventory_kind', ['vat_dung', 'nguyen_lieu']);
+/** Nơi để nguyên liệu: kho là hàng chưa mở, quầy là hàng đang dùng. */
+export const inventoryLocationEnum = pgEnum('inventory_location', ['kho', 'quay']);
+export const inventoryRequestTypeEnum = pgEnum('inventory_request_type', ['nhap_kho', 'lay_tu_kho']);
+export const inventoryMoveTypeEnum = pgEnum('inventory_move_type', [
+  'nhap_kho',
+  'lay_tu_kho',
+  'kiem_kho',
+  'kiem_quay',
+  'sua_danh_muc',
+]);
 
-/** Danh mục món cần kiểm kê của quán; `quantity` là số hiện có chung, phiếu nào duyệt cũng đổi số này. */
+/**
+ * Danh mục món cần kiểm kê của quán. Vật dụng chỉ có `quantity`. Nguyên liệu: `quantity` là số ở kho theo
+ * `unit` (hộp, chai, gam), `counter_quantity` là số ở quầy theo `counter_unit` (ml, gam), 1 `unit` =
+ * `per_unit` `counter_unit`.
+ */
 export const inventoryItems = pgTable(
   'inventory_items',
   {
@@ -647,12 +661,23 @@ export const inventoryItems = pgTable(
     name: text('name').notNull(),
     unit: text('unit').notNull(),
     quantity: quantity('quantity').notNull().default(0),
+    /** Đơn vị ở quầy; NULL với vật dụng. */
+    counterUnit: text('counter_unit'),
+    /** Một đơn vị kho bằng chừng này đơn vị quầy; NULL với vật dụng. */
+    perUnit: quantity('per_unit'),
+    counterQuantity: quantity('counter_quantity').notNull().default(0),
     /** Ghi chú của quản lý: để ở đâu, đếm thế nào. */
     note: text('note'),
     sortOrder: integer('sort_order').notNull().default(0),
     createdAt: createdAt(),
   },
-  (t) => [index('inventory_items_position_idx').on(t.companyId, t.positionId)],
+  (t) => [
+    index('inventory_items_position_idx').on(t.companyId, t.positionId),
+    check(
+      'inventory_items_ingredient_units',
+      sql`${t.kind} = 'vat_dung' or (${t.counterUnit} is not null and ${t.perUnit} > 0)`,
+    ),
+  ],
 ).enableRLS();
 
 /** Phiếu kiểm kê: một nhóm món lấy từ danh mục, dành cho một hoặc nhiều vị trí. */
@@ -713,6 +738,8 @@ export const inventoryReports = pgTable(
     /** Vị trí của ca lúc gửi. */
     positionId: uuid('position_id').references(() => positions.id, { onDelete: 'set null' }),
     positionName: text('position_name').notNull(),
+    /** Kiểm kho đối chiếu số chưa mở; kiểm quầy ra lượng đã dùng. Báo cáo trước 0013 là kiểm kho. */
+    location: inventoryLocationEnum('location').notNull().default('kho'),
     date: date('date').notNull(),
     shiftId: uuid('shift_id').references(() => shifts.id, { onDelete: 'set null' }),
     status: requestStatusEnum('status').notNull().default('pending'),
@@ -723,7 +750,7 @@ export const inventoryReports = pgTable(
     updatedAt: timestamptz('updated_at'),
   },
   (t) => [
-    unique('inventory_reports_punch_sheet_unique').on(t.punchInId, t.sheetId),
+    unique('inventory_reports_punch_sheet_location_unique').on(t.punchInId, t.sheetId, t.location),
     index('inventory_reports_company_status_idx').on(t.companyId, t.status, t.date),
     index('inventory_reports_employee_idx').on(t.employeeId, t.createdAt),
   ],
@@ -743,11 +770,86 @@ export const inventoryReportLines = pgTable(
     unit: text('unit').notNull(),
     expected: quantity('expected').notNull(),
     counted: quantity('counted').notNull(),
-    /** Lý do lệch của nhân viên, bắt buộc khi `counted` khác `expected`. */
+    /** Kiểm quầy: lượng đã dùng trong ca, `expected - counted`; âm là đếm dư. NULL với kiểm kho. */
+    used: quantity('used'),
+    /** Lý do lệch của nhân viên: kiểm kho khi `counted` khác `expected`, kiểm quầy khi đếm dư. */
     note: text('note'),
     sortOrder: integer('sort_order').notNull().default(0),
   },
   (t) => [index('inventory_report_lines_report_idx').on(t.reportId)],
+).enableRLS();
+
+/**
+ * Đơn kho của nguyên liệu: nhập kho (mua về) hoặc lấy từ kho ra quầy. Pha chế gửi thì chờ quản lý duyệt,
+ * quản lý tạo thì ghi luôn. Chỉ đơn đã duyệt mới đổi số kho, quầy.
+ */
+export const inventoryRequests = pgTable(
+  'inventory_requests',
+  {
+    id: id(),
+    companyId: companyId(),
+    employeeId: employeeId(),
+    type: inventoryRequestTypeEnum('type').notNull(),
+    status: requestStatusEnum('status').notNull().default('pending'),
+    note: text('note'),
+    decidedBy: uuid('decided_by').references(() => employees.id),
+    decidedAt: timestamptz('decided_at'),
+    decisionNote: text('decision_note'),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    index('inventory_requests_company_status_idx').on(t.companyId, t.status, t.createdAt),
+    index('inventory_requests_employee_idx').on(t.employeeId, t.createdAt),
+  ],
+).enableRLS();
+
+/** Dòng đơn kho theo đơn vị kho; tên, đơn vị, hệ số chụp lúc gửi. Lọc công ty qua `inventory_requests`. */
+export const inventoryRequestLines = pgTable(
+  'inventory_request_lines',
+  {
+    id: id(),
+    requestId: uuid('request_id')
+      .notNull()
+      .references(() => inventoryRequests.id, { onDelete: 'cascade' }),
+    itemId: uuid('item_id').references(() => inventoryItems.id, { onDelete: 'set null' }),
+    name: text('name').notNull(),
+    unit: text('unit').notNull(),
+    counterUnit: text('counter_unit').notNull(),
+    perUnit: quantity('per_unit').notNull(),
+    quantity: quantity('quantity').notNull(),
+    sortOrder: integer('sort_order').notNull().default(0),
+  },
+  (t) => [index('inventory_request_lines_request_idx').on(t.requestId)],
+).enableRLS();
+
+/**
+ * Lịch sử biến động: mỗi lần số kho, quầy của một món đổi là một dòng, kèm số sau khi đổi. Vật dụng chỉ
+ * có `stock_*`. Tên món chụp lại để lịch sử còn đọc được khi món bị xoá.
+ */
+export const inventoryMoves = pgTable(
+  'inventory_moves',
+  {
+    id: id(),
+    companyId: companyId(),
+    itemId: uuid('item_id').references(() => inventoryItems.id, { onDelete: 'set null' }),
+    itemName: text('item_name').notNull(),
+    kind: inventoryKindEnum('kind').notNull(),
+    type: inventoryMoveTypeEnum('type').notNull(),
+    stockDelta: quantity('stock_delta').notNull().default(0),
+    counterDelta: quantity('counter_delta').notNull().default(0),
+    stockAfter: quantity('stock_after').notNull(),
+    counterAfter: quantity('counter_after'),
+    /** Người làm đổi số: người tạo đơn, người gửi kiểm kê hoặc người sửa danh mục. */
+    by: uuid('by').references(() => employees.id),
+    requestId: uuid('request_id').references(() => inventoryRequests.id, { onDelete: 'set null' }),
+    reportId: uuid('report_id').references(() => inventoryReports.id, { onDelete: 'set null' }),
+    note: text('note'),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    index('inventory_moves_company_created_idx').on(t.companyId, t.createdAt),
+    index('inventory_moves_item_idx').on(t.itemId, t.createdAt),
+  ],
 ).enableRLS();
 
 /** Quy định phạt của quán: mỗi lần vi phạm quy ra số sẹo, số tiền hoặc cả hai. */

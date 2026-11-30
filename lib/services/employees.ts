@@ -25,7 +25,9 @@ import {
   employees,
   employeeShifts,
   explanations,
+  inventoryMoves,
   inventoryReports,
+  inventoryRequests,
   locations,
   notifications,
   payrollPeriods,
@@ -455,6 +457,7 @@ export async function deleteEmployee(ctx: AuthContext, id: string, { email }: Em
     // Lần chấm tổng hợp trỏ tới đơn, nên xoá lần chấm trước đơn; kiểm kê trỏ tới lần VÀO CA nên xoá trước lần chấm
     for (const table of [
       inventoryReports,
+      inventoryRequests,
       notifications,
       attendanceLogs,
       explanations,
@@ -478,6 +481,8 @@ export async function deleteEmployee(ctx: AuthContext, id: string, { email }: Em
     await tx.update(approvals).set({ by: null }).where(eq(approvals.by, id));
     await tx.update(adjustments).set({ by: null }).where(eq(adjustments.by, id));
     await tx.update(inventoryReports).set({ decidedBy: null }).where(eq(inventoryReports.decidedBy, id));
+    await tx.update(inventoryRequests).set({ decidedBy: null }).where(eq(inventoryRequests.decidedBy, id));
+    await tx.update(inventoryMoves).set({ by: null }).where(eq(inventoryMoves.by, id));
     await tx.update(penalties).set({ by: null }).where(eq(penalties.by, id));
     await tx.update(penalties).set({ cancelledBy: null }).where(eq(penalties.cancelledBy, id));
     await tx.update(penaltyDismissals).set({ by: null }).where(eq(penaltyDismissals.by, id));

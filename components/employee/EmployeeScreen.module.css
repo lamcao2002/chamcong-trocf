@@ -1051,6 +1051,43 @@
   margin: 6px 0 0;
 }
 
+.stockRequest {
+  display: grid;
+  justify-items: start;
+  gap: 4px;
+}
+
+.stockRequest > :first-child {
+  justify-self: stretch;
+}
+
+.stockLine {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 0 8px;
+}
+
+.stockItem {
+  flex: 1 1 100%;
+  margin-bottom: 8px;
+}
+
+.stockQuantity {
+  flex: 1 1 0;
+  min-width: 0;
+}
+
+.stockRemove {
+  margin-top: 30px;
+}
+
+.invUsed {
+  margin: 6px 0 0;
+  color: var(--text-muted);
+  font-size: 13px;
+}
+
 .invDiff,
 .invError {
   margin: 6px 0;

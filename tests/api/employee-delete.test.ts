@@ -40,6 +40,7 @@ const remove = (person: Person, cookie = admin, email = person.email) =>
 
 const TABLES = [
   'inventory_reports',
+  'inventory_requests',
   'attendance_logs',
   'day_records',
   'requests',

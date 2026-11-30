@@ -18,7 +18,10 @@ export async function adminApi(): Promise<APIRequestContext> {
 type Staff = { id: string; name: string; email: string; pin: string; shiftId: string; tag: string };
 
 /** Tạo nhân viên riêng cho mỗi test, ca kéo dài cả ngày để chạy được bất kể giờ nào. */
-export async function newStaff(api: APIRequestContext): Promise<Staff> {
+export async function newStaff(
+  api: APIRequestContext,
+  { position = 'Phục vụ' }: { position?: string } = {},
+): Promise<Staff> {
   const tag = `${Date.now().toString(36)}`.toUpperCase();
   const shift = await api.post('/api/v1/shifts', {
     data: {
@@ -40,7 +43,7 @@ export async function newStaff(api: APIRequestContext): Promise<Staff> {
   });
   const shiftId = (await shift.json()).shift.id as string;
   const positions = (await (await api.get('/api/v1/positions')).json()).positions;
-  const positionId = positions.find((row: { name: string }) => row.name === 'Phục vụ').id;
+  const positionId = positions.find((row: { name: string }) => row.name === position).id;
   const name = `Thử ${tag}`;
   const email = `e${tag.toLowerCase()}@phonho.vn`;
   const created = await api.post('/api/v1/employees', {

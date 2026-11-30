@@ -10,7 +10,7 @@ import { vietnamToday } from '@/lib/domain/date';
 import { formatClock, formatDate } from '@/lib/format';
 import type { MyRequestView } from '@/lib/services/requests';
 import type { IncomingPass } from '@/lib/services/shift-pass';
-import { InventoryHistory } from './InventoryCard';
+import { InventoryHistory, StockRequestHistory } from './InventoryCard';
 import { PenaltyCard } from './PenaltyCard';
 import styles from './EmployeeScreen.module.css';
 
@@ -217,6 +217,7 @@ export function ProfileTab({ brandColor, reloadKey, onEdit, onChanged }: Profile
       </div>
 
       <InventoryHistory brandColor={brandColor} reloadKey={reloadKey} />
+      <StockRequestHistory reloadKey={reloadKey} onChanged={onChanged} />
     </main>
   );
 }

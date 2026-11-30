@@ -92,6 +92,13 @@
       "when": 1795310737503,
       "tag": "0012_penalty_evidence",
       "breakpoints": true
+    },
+    {
+      "idx": 13,
+      "version": "7",
+      "when": 1796042587533,
+      "tag": "0013_inventory_stock",
+      "breakpoints": true
     }
   ]
 }

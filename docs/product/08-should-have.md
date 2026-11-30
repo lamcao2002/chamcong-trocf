@@ -275,7 +275,14 @@ Quyết định đã chốt (06/11/2026, sửa 07/11/2026):
 - Quản lý **Duyệt**: số đếm từng món thành số hiện có mới. **Từ chối**: giữ số cũ. Có ghi chú cho nhân viên, nhân viên nhận thông báo ở chuông. Quản lý nhóm chỉ thấy và duyệt báo cáo của người mình quản lý.
 - Báo cáo chụp tên phiếu, vị trí, loại, tên, đơn vị, số hiện có lúc gửi: sửa danh mục hay phiếu về sau không đổi báo cáo cũ. Món bị sửa số sau lúc gửi thì drawer duyệt ghi "Số hiện có đã đổi thành…"; duyệt vẫn ghi đè bằng số đếm.
 - Nơi hiện ở app: ô **Kiểm kê** trong sheet Tạo đơn (một phiếu thì mở thẳng, nhiều phiếu thì chọn phiếu; chưa VÀO CA thì nhắc vào ca; vị trí chưa có phiếu thì báo hỏi quản lý), thẻ **Kiểm kê trong ca** ở màn Chấm công, **Kiểm kê của tôi** ở tab Tôi (20 lần gần nhất). Màn quản lý hiện mọi báo cáo chờ và 100 báo cáo đã xử lý gần nhất.
-- [Đề xuất, để mặc định] Chưa có: thông báo cho quản lý khi có báo cáo mới, kiểm kê ngoài ca, duyệt từng dòng, xuất Excel, lịch sử số hiện có theo thời gian.
+- [Đề xuất, để mặc định] Chưa có: thông báo cho quản lý khi có báo cáo hay đơn kho mới, kiểm kê ngoài ca, duyệt từng dòng, xuất Excel, đơn huỷ/hao hụt riêng.
+- **Kho, quầy và đơn kho** (chốt 30/11/2026, `0013_inventory_stock`, `lib/services/inventory-stock.ts`):
+  - **Nguyên liệu** có số **Kho** (hàng chưa mở, đơn vị kho: hộp, chai, gói, gam) và số **Quầy** (đang dùng, đơn vị quầy: ml, gam), cùng hệ số 1 đơn vị kho = N đơn vị quầy. **Vật dụng** giữ một số như cũ.
+  - **Đơn kho**: Nhập kho (cộng kho), Lấy từ kho (trừ kho, cộng quầy theo hệ số). Nhân viên giữ vị trí **Pha chế** (chính hoặc phụ, theo tên vị trí, hằng số `STOCK_POSITION_NAME`) gửi ở sheet Tạo đơn, chờ Quản lý nhóm trở lên duyệt mới đổi số; quản lý tạo ở tab Đơn kho thì ghi luôn. Lấy quá số ở kho bị chặn. Đơn chờ xoá được trong 10 phút, không sửa. Không bắt phải trong ca.
+  - **Kiểm kê** chọn nơi: **Kiểm kho** đếm mọi món (nguyên liệu theo đơn vị kho), lệch là bắt lý do; **Kiểm quầy** chỉ đếm nguyên liệu, số giảm là **Đã dùng** (`used`), chỉ đếm dư mới bắt lý do. Mỗi lần VÀO CA mỗi phiếu gửi một lần cho mỗi nơi; kiểm kho luôn mở.
+  - **Số sổ sách** lúc kiểm cộng đơn kho còn chờ của chính người kiểm. **Duyệt kiểm kê cộng trừ phần chênh lệch** (đếm trừ sổ sách lúc gửi), không ghi đè: đơn duyệt chen giữa không mất, không tính hai lần. Đơn bị từ chối sau khi đã kiểm làm lệch một lần, lần kiểm sau sửa.
+  - **Lịch sử biến động** (`inventory_moves`, tab Lịch sử): mỗi lần số đổi (nhập kho, lấy từ kho, kiểm kho, kiểm quầy, sửa danh mục) một dòng kèm số sau khi đổi, ai làm, ghi chú; lọc theo món, loại, khoảng ngày; 300 dòng mới nhất.
+  - Chuyển dữ liệu cũ: số hiện có của nguyên liệu thành số kho, quầy 0, đơn vị quầy bằng đơn vị cũ, hệ số 1; quản lý sửa đơn vị, hệ số rồi kiểm kho, kiểm quầy lần đầu để chốt số.
 - Migration: `0009_inventory` (bản đầu, mỗi vị trí một danh sách) và `0010_inventory_sheets` (danh mục + phiếu). 0010 chuyển dữ liệu cũ: mỗi vị trí có món thành phiếu "Kiểm kê <vị trí>", món cũ thành Vật dụng trong danh mục (quản lý đổi loại nếu là nguyên liệu), báo cáo cũ gắn sang phiếu đó.
 
 ## Nhóm 21 — Phạt nhân viên (sẹo / tiền)

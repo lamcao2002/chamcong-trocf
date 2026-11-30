@@ -6,9 +6,17 @@ import { CloseOutlined, DeleteOutlined, SendOutlined } from '@ant-design/icons';
 import { useConfirmDiscard } from '@/components/common/useConfirmDiscard';
 import { useToast } from '@/components/common/useToast';
 import { apiRequest } from '@/lib/api/client';
-import { groupByKind, isMismatch, MAX_QUANTITY, quantityDiff } from '@/lib/domain/inventory';
+import {
+  groupByKind,
+  INVENTORY_LOCATION_LABELS,
+  MAX_QUANTITY,
+  needsReason,
+  quantityDiff,
+  usedAmount,
+  type InventoryLocation,
+} from '@/lib/domain/inventory';
 import { formatClock, formatDate, formatDecimal } from '@/lib/format';
-import type { InventoryItemView, InventoryReportDetail } from '@/lib/services/inventory';
+import type { InventoryCountLine, InventoryReportDetail } from '@/lib/services/inventory';
 import { themeCssVars, tokens } from '@/lib/theme/tokens';
 import { missingReasons } from '@/lib/validation/inventory';
 import styles from './EmployeeScreen.module.css';
@@ -19,18 +27,35 @@ export const INVENTORY_STATUS: Record<InventoryReportDetail['status'], { label: 
   rejected: { label: 'Từ chối', color: 'error' },
 };
 
-export function MismatchTag({ count }: { count: number }) {
-  return count > 0 ? <Tag color="error">{count} món lệch</Tag> : <Tag color="success">Khớp hết</Tag>;
+/** Kiểm kho đếm món lệch; kiểm quầy giảm là đã dùng nên chỉ đếm món dư. */
+export function MismatchTag({ count, location = 'kho' }: { count: number; location?: InventoryLocation }) {
+  if (count > 0)
+    return (
+      <Tag color="error">
+        {count} món {location === 'quay' ? 'dư' : 'lệch'}
+      </Tag>
+    );
+  return <Tag color="success">{location === 'quay' ? 'Không dư' : 'Khớp hết'}</Tag>;
 }
 
-/** Mở để đếm mới một phiếu của ca, hoặc xem, sửa một lần đã gửi. */
+export const locationTitle = (location: InventoryLocation) =>
+  `Kiểm ${INVENTORY_LOCATION_LABELS[location].toLowerCase()}`;
+
+/** Mở để đếm mới một phiếu của ca ở kho hoặc quầy, hoặc xem, sửa một lần đã gửi. */
 export type InventorySource =
-  | { kind: 'new'; sheetId: string; sheetName: string; shiftName: string | null; items: InventoryItemView[] }
+  | {
+      kind: 'new';
+      sheetId: string;
+      sheetName: string;
+      shiftName: string | null;
+      location: InventoryLocation;
+      items: InventoryCountLine[];
+    }
   | { kind: 'report'; report: InventoryReportDetail };
 
 type Row = {
   key: string;
-  kind: InventoryItemView['kind'];
+  kind: InventoryCountLine['kind'];
   name: string;
   unit: string;
   expected: number;
@@ -40,12 +65,12 @@ type Entry = { counted: number | null; note: string };
 
 function rowsOf(source: InventorySource): Row[] {
   if (source.kind === 'new') {
-    return source.items.map(({ id, kind, name, unit, quantity, note }) => ({
+    return source.items.map(({ id, kind, name, unit, expected, note }) => ({
       key: id,
       kind,
       name,
       unit,
-      expected: quantity,
+      expected,
       hint: note,
     }));
   }
@@ -94,12 +119,18 @@ export function InventorySheet({ source, brandColor, onClose, onChanged }: Inven
   if (!source) return null;
   const rows = rowsOf(source);
   const report = source.kind === 'report' ? source.report : null;
+  const location: InventoryLocation = report
+    ? report.location
+    : source.kind === 'new'
+      ? source.location
+      : 'kho';
+  const counter = location === 'quay';
   const editable =
     !report || (report.editableUntil !== null && Date.parse(report.editableUntil) > Date.now());
   const entryOf = (key: string): Entry => entries[key] ?? { counted: null, note: '' };
   const offCount = rows.filter(({ key, expected }) => {
     const { counted } = entryOf(key);
-    return counted !== null && isMismatch(expected, counted);
+    return counted !== null && needsReason(location, expected, counted);
   }).length;
   const missing = rows.filter(({ key }) => entryOf(key).counted === null).length;
 
@@ -136,7 +167,7 @@ export function InventorySheet({ source, brandColor, onClose, onChanged }: Inven
       ...entryOf(key),
       counted: entryOf(key).counted!,
     }));
-    const local = missingReasons(lines);
+    const local = missingReasons(lines, location);
     const byIndex = (fields: Record<string, string>) =>
       Object.fromEntries(
         Object.entries(fields).flatMap(([field, message]) => {
@@ -146,7 +177,7 @@ export function InventorySheet({ source, brandColor, onClose, onChanged }: Inven
       );
     if (Object.keys(local).length > 0) {
       setErrors(byIndex(local));
-      toast.error('Ghi lý do cho các món bị lệch');
+      toast.error(counter ? 'Ghi lý do cho các món đếm dư' : 'Ghi lý do cho các món bị lệch');
       return;
     }
 
@@ -160,6 +191,7 @@ export function InventorySheet({ source, brandColor, onClose, onChanged }: Inven
       ? await apiRequest(`/api/v1/app/inventory/reports/${report.id}`, 'PATCH', { lines: body })
       : await apiRequest('/api/v1/app/inventory', 'POST', {
           sheetId: source.kind === 'new' ? source.sheetId : '',
+          location,
           lines: body,
         });
     setSaving(false);
@@ -199,8 +231,8 @@ export function InventorySheet({ source, brandColor, onClose, onChanged }: Inven
   const sheetName = report ? report.sheetName : source.kind === 'new' ? source.sheetName : '';
   const shiftName = report ? report.shiftName : source.kind === 'new' ? source.shiftName : null;
   const subtitle = report
-    ? `${formatDate(report.date)}${shiftName ? ` · ${shiftName}` : ''} · gửi ${formatClock(report.createdAt)}`
-    : `${shiftName ?? 'Ca đang làm'} · ${rows.length} món`;
+    ? `${locationTitle(location)} · ${formatDate(report.date)}${shiftName ? ` · ${shiftName}` : ''} · gửi ${formatClock(report.createdAt)}`
+    : `${locationTitle(location)} · ${shiftName ?? 'Ca đang làm'} · ${rows.length} món`;
 
   return (
     <Drawer
@@ -238,7 +270,11 @@ export function InventorySheet({ source, brandColor, onClose, onChanged }: Inven
               loading={saving}
               onClick={() => void submit()}
             >
-              {report ? 'Lưu thay đổi' : offCount > 0 ? `Gửi kiểm kê · ${offCount} món lệch` : 'Gửi kiểm kê'}
+              {report
+                ? 'Lưu thay đổi'
+                : offCount > 0
+                  ? `Gửi kiểm kê · ${offCount} món ${counter ? 'dư' : 'lệch'}`
+                  : 'Gửi kiểm kê'}
             </Button>
           </div>
         ) : null
@@ -264,7 +300,7 @@ export function InventorySheet({ source, brandColor, onClose, onChanged }: Inven
       {report ? (
         <div className={styles.invStatus}>
           <Tag color={INVENTORY_STATUS[report.status].color}>{INVENTORY_STATUS[report.status].label}</Tag>
-          <MismatchTag count={report.mismatchCount} />
+          <MismatchTag count={report.mismatchCount} location={location} />
           {editable ? (
             <span className={styles.muted}>Sửa, xoá được tới {formatClock(report.editableUntil!)}</span>
           ) : null}
@@ -274,7 +310,9 @@ export function InventorySheet({ source, brandColor, onClose, onChanged }: Inven
         </div>
       ) : (
         <p className={styles.muted}>
-          Đếm từng món rồi nhập số. Số khác số hiện có thì dòng báo đỏ, ghi lý do lệch.
+          {counter
+            ? 'Đếm lượng còn ở quầy. Ít hơn sổ sách là phần đã dùng trong ca; đếm nhiều hơn sổ sách thì ghi lý do.'
+            : 'Đếm hàng chưa mở trong kho. Số khác sổ sách thì dòng báo đỏ, ghi lý do lệch.'}
         </p>
       )}
 
@@ -284,13 +322,14 @@ export function InventorySheet({ source, brandColor, onClose, onChanged }: Inven
           <ul className={styles.invList}>
             {groupRows.map(({ key, name, unit, expected, hint }) => {
               const { counted, note } = entryOf(key);
-              const off = counted !== null && isMismatch(expected, counted);
+              const off = counted !== null && needsReason(location, expected, counted);
+              const used = counter && counted !== null && !off ? usedAmount(expected, counted) : null;
               return (
                 <li key={key} className={off ? styles.invOff : undefined}>
                   <div className={styles.invHead}>
                     <strong>{name}</strong>
                     <span className={styles.invExpected}>
-                      Hiện có {formatDecimal(expected)} {unit}
+                      Sổ sách {formatDecimal(expected)} {unit}
                     </span>
                   </div>
                   {hint ? <p className={styles.invHint}>{hint}</p> : null}
@@ -311,18 +350,25 @@ export function InventorySheet({ source, brandColor, onClose, onChanged }: Inven
                         }
                         style={{ flex: 1 }}
                       />
-                      <Button
-                        aria-label={`${name} đủ ${formatDecimal(expected)}`}
-                        onClick={() => change(key, { counted: expected })}
-                      >
-                        Đủ
-                      </Button>
+                      {counter ? null : (
+                        <Button
+                          aria-label={`${name} đủ ${formatDecimal(expected)}`}
+                          onClick={() => change(key, { counted: expected })}
+                        >
+                          Đủ
+                        </Button>
+                      )}
                     </div>
                   ) : (
                     <p className={styles.invCounted}>
                       Đếm được <strong>{counted === null ? '—' : formatDecimal(counted)}</strong> {unit}
                     </p>
                   )}
+                  {used !== null ? (
+                    <p className={styles.invUsed}>
+                      Đã dùng {formatDecimal(used)} {unit}
+                    </p>
+                  ) : null}
                   {off ? (
                     <>
                       <p className={styles.invDiff}>
@@ -336,7 +382,11 @@ export function InventorySheet({ source, brandColor, onClose, onChanged }: Inven
                           value={note}
                           status={errors[key] ? 'error' : undefined}
                           aria-label={`Lý do lệch ${name}`}
-                          placeholder="Lý do lệch: vỡ, hết, khách mượn…"
+                          placeholder={
+                            counter
+                              ? 'Lý do đếm dư: vừa lấy thêm chưa ghi đơn…'
+                              : 'Lý do lệch: vỡ, hết, khách mượn…'
+                          }
                           onChange={(event) => change(key, { note: event.target.value })}
                         />
                       ) : (
