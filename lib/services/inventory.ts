@@ -464,7 +464,7 @@ export async function decideInventoryReport(ctx: AuthContext, id: string, { deci
  * Ca đang làm: lần chấm cuối trong 18 giờ là VÀO CA. Ca lấy theo ca đã chọn lúc vào, không chọn thì
  * theo ca phải làm trong ngày; vị trí theo vị trí của ca đó trên lịch, không có thì vị trí chính.
  */
-async function currentShift(db: Reader, ctx: AuthContext, now: Date) {
+export async function currentShift(db: Reader, ctx: AuthContext, now: Date) {
   const employeeId = ctx.employee.id;
   const [last] = await db
     .select({

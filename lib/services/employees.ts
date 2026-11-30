@@ -19,6 +19,7 @@ import {
   approvals,
   attendanceLogs,
   auditLogs,
+  cashClosings,
   dayRecords,
   employeeLocations,
   employeePositions,
@@ -483,6 +484,14 @@ export async function deleteEmployee(ctx: AuthContext, id: string, { email }: Em
     await tx.update(inventoryReports).set({ decidedBy: null }).where(eq(inventoryReports.decidedBy, id));
     await tx.update(inventoryRequests).set({ decidedBy: null }).where(eq(inventoryRequests.decidedBy, id));
     await tx.update(inventoryMoves).set({ by: null }).where(eq(inventoryMoves.by, id));
+    // Sổ chốt ca là sổ tiền của quán: giữ sổ, chỉ bỏ tên người
+    await tx.update(cashClosings).set({ receiverId: null }).where(eq(cashClosings.receiverId, id));
+    await tx.update(cashClosings).set({ closerId: null }).where(eq(cashClosings.closerId, id));
+    await tx.update(cashClosings).set({ reviewedBy: null }).where(eq(cashClosings.reviewedBy, id));
+    await tx
+      .update(cashClosings)
+      .set({ envelopeCollectedBy: null })
+      .where(eq(cashClosings.envelopeCollectedBy, id));
     await tx.update(penalties).set({ by: null }).where(eq(penalties.by, id));
     await tx.update(penalties).set({ cancelledBy: null }).where(eq(penalties.cancelledBy, id));
     await tx.update(penaltyDismissals).set({ by: null }).where(eq(penaltyDismissals.by, id));

@@ -762,6 +762,67 @@ test('pha chế lấy từ kho, quản lý duyệt; kiểm quầy ra Đã dùng;
   ).toBeVisible();
 });
 
+test('pha chế nhận két, chốt két kèm phong bì và ảnh POS; Quản trị viên xác nhận và thu phong bì', async ({
+  browser,
+}) => {
+  const api = await adminApi();
+  const staff = await newStaff(api, { position: 'Pha chế' });
+  await scheduleToday(api, staff);
+
+  const phone = await staffPage(browser, staff);
+  await phone.goto('/m');
+  await phone.getByRole('button', { name: 'VÀO CA' }).click();
+  await expect(phone.getByText(/Đã vào ca lúc/)).toBeVisible();
+  const card = phone.getByRole('region', { name: 'Két tiền' });
+  await expect(card.getByText('Chưa nhận két')).toBeVisible();
+  // Chưa có sổ trước thì nhập đầu ca; có thì nhận đúng số sổ trước để lại
+  const opening = card.getByLabel('Đầu ca đếm được');
+  if (await opening.isVisible()) await opening.fill('300000');
+  await card.getByRole('button', { name: /^Nhận két/ }).click();
+  await expect(card.getByText('Đã nhận két')).toBeVisible();
+
+  await card.getByRole('button', { name: 'Chốt két' }).click();
+  const sheet = phone.getByRole('dialog');
+  await sheet.getByLabel('Doanh thu tiền mặt').fill('0');
+  await sheet.getByLabel('Doanh thu chuyển khoản').fill('150000');
+  await sheet.getByLabel('Số tờ 500.000').fill('1');
+  await sheet.getByLabel('Phong bì').fill('100000');
+  await expect(sheet.getByText('Tổng thực (đếm được)')).toBeVisible();
+  await sheet.getByRole('button', { name: /Chốt két$/ }).click();
+  await expect(sheet.getByText('Chụp ảnh phiếu báo cáo từ máy POS').last()).toBeVisible();
+  await sheet.getByLabel('Chụp ảnh phiếu POS').setInputFiles({
+    name: 'pos.png',
+    mimeType: 'image/png',
+    buffer: Buffer.from(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==',
+      'base64',
+    ),
+  });
+  // Đếm 500.000đ khác sổ sách: phải ghi lý do
+  await sheet.getByLabel('Ghi chú sổ chốt ca').fill('Thử chốt két');
+  await sheet.getByRole('button', { name: /Chốt két$/ }).click();
+  await expect(phone.getByText('Đã chốt két')).toBeVisible();
+  await expect(card.getByText('Chờ xác nhận')).toBeVisible();
+
+  const admin = await adminPage(browser);
+  await admin.goto('/app/so-chot-ca');
+  await admin.getByRole('button', { name: new RegExp(`Sổ Ca ${staff.tag}`) }).click();
+  await expect(admin.getByText('1 ảnh (chưa lưu lên hệ thống)')).toBeVisible();
+  await admin
+    .getByRole('dialog')
+    .getByRole('button', { name: /Xác nhận$/ })
+    .click();
+  await expect(admin.getByText('Đã xác nhận sổ')).toBeVisible();
+
+  await admin.getByRole('tab', { name: /Phong bì/ }).click();
+  const envelope = admin
+    .getByRole('list', { name: 'Phong bì đang cất' })
+    .getByRole('listitem')
+    .filter({ hasText: `Ca ${staff.tag}` });
+  await envelope.getByRole('button', { name: 'Đã thu' }).click();
+  await expect(admin.getByText('Đã ghi nhận thu phong bì')).toBeVisible();
+});
+
 test('Quản trị viên thêm quy định rồi phạt kèm bằng chứng; nhân viên thấy sẹo ở tab Tôi; huỷ thì gạch ngang', async ({
   browser,
 }) => {

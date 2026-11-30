@@ -4,7 +4,7 @@ import { ADMIN_NAV, activeNavKey, initials, navForRole } from './admin';
 describe('navForRole', () => {
   const keys = (role: Parameters<typeof navForRole>[0]) => navForRole(role).map((item) => item.key);
 
-  it('quản trị viên thấy đủ 11 mục', () => {
+  it('quản trị viên thấy đủ 12 mục', () => {
     expect(keys('admin')).toEqual(ADMIN_NAV.map((item) => item.key));
   });
 

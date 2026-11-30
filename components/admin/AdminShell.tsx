@@ -21,6 +21,7 @@ import {
   RightOutlined,
   SettingOutlined,
   TeamOutlined,
+  WalletOutlined,
 } from '@ant-design/icons';
 import { useLogout } from '@/components/common/useLogout';
 import { ROLE_LABELS, type Role } from '@/lib/auth/roles';
@@ -46,6 +47,7 @@ const ICONS: Record<AdminNavKey, ReactNode> = {
   requests: <FileTextOutlined />,
   inventory: <FileSearchOutlined />,
   penalties: <IssuesCloseOutlined />,
+  cash: <WalletOutlined />,
   staff: <TeamOutlined />,
   positions: <IdcardOutlined />,
   locations: <EnvironmentOutlined />,

@@ -303,3 +303,18 @@ Quyết định đã chốt (21/11/2026):
 - **Phạt từ Bảng công** (chốt 22/11/2026): drawer ngày (mở từ ô Theo tuần hoặc Lưới cả kỳ) có nút **Phạt** ở mọi ca, ngày không có ca cũng có một nút. Form Phạt nhân viên dùng chung (`usePenaltyForm`, `components/admin/penalties/PenaltyForm.tsx`), điền sẵn người, ngày và chọn sẵn lỗi chấm công đầu tiên của ca nếu còn phạt được. Drawer liệt kê **Phiếu phạt ngày này** (`GET /penalties/day`), bấm để xem hoặc huỷ. Ô Theo tuần có nhãn **Đã phạt** (×N) khi ngày có phiếu còn hiệu lực. Người không phạt được (chính mình) không thấy nút.
 - [Đề xuất, để mặc định] Chưa có: ảnh bằng chứng (cần chỗ lưu file, vd Supabase Storage), xuất Excel, mức phạt tăng theo lần vi phạm, phạt Vắng không phép từ chấm công.
 - Migration: `0011_penalties` (bảng `penalty_rules`, `penalties`, cột `companies.scar_threshold`), `0012_penalty_evidence` (cột `penalties.shift_id`, `issue`, `evidence`, bảng `penalty_dismissals`).
+
+## Nhóm 22 — Sổ chốt ca (két tiền ở quầy)
+
+Quyết định đã chốt (30/11/2026), thay sổ giấy "Ca · Đầu ca · Doanh thu · Chi · Tổng · Mệnh giá · Tổng thực":
+
+- **Một két cho cả quán, mỗi ngày mỗi ca một sổ** (`cash_closings`, ca theo lần VÀO CA như kiểm kê). Chỉ nhân viên giữ vị trí **Pha chế** đang trong ca nhận, chốt két; một người chốt cho cả ca.
+- **Nhận két**: đầu ca theo sổ trước = **tổng thực − phong bì** của sổ chốt gần nhất. Đếm khác thì nhập số đếm và **lý do lệch giao ca**; sổ tính từ số đếm thật. Chưa có sổ trước thì nhập đầu ca.
+- **Chốt két**: doanh thu **tiền mặt** (vào két) và **chuyển khoản** (chỉ ghi nhận), các khoản **chi** (số tiền, lý do), **số tờ 9 mệnh giá** 500.000 → 1.000, **phong bì** (tiền cất riêng, mặc định 0, không vượt tổng thực), ảnh phiếu báo cáo POS (ít nhất 1, tối đa 3), ghi chú. Tự tính **Tổng** = đầu ca + tiền mặt − chi, **Tổng thực** = Σ mệnh giá × số tờ, **Lệch** = tổng thực − tổng, **Còn lại trong két** = tổng thực − phong bì. **Lệch khác 0 bắt buộc ghi chú**, chỉ ghi nhận, không gợi ý phạt.
+- **Ảnh POS** [tạm]: mới có giao diện chụp, xem trước trên máy và đếm số ảnh (`photo_count`); **chưa lưu ảnh lên hệ thống**, chờ chốt nơi lưu (đề xuất Supabase Storage, bucket riêng tư).
+- Người chốt **sửa trong 10 phút**; **chỉ Quản trị viên** xem trang `/app/so-chot-ca`, **Xác nhận** (khoá) hoặc **Yêu cầu sửa** (bắt buộc ghi chú, người chốt sửa rồi gửi lại, kể cả đã hết ca); người chốt nhận thông báo.
+- **Phong bì** đang cất tới khi **Quản trị viên bấm Đã thu** (ghi người, giờ thu); tab Phong bì có tổng đang cất.
+- Pha chế xem lại **sổ mình nhận két hoặc chốt** ở tab Tôi; lúc nhận ca chỉ thấy số giao két của ca liền trước (tổng thực, phong bì, còn lại, người chốt), không thấy khoản chi, ghi chú.
+- Xoá nhân viên thì giữ sổ (sổ tiền của quán), chỉ bỏ tên người.
+- Migration: `0014_cash_closings`.
+

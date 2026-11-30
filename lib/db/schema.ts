@@ -852,6 +852,91 @@ export const inventoryMoves = pgTable(
   ],
 ).enableRLS();
 
+/** Sổ chốt ca: đã nhận két, đã chốt (chờ quản trị), đã xác nhận (khoá), quản trị yêu cầu sửa. */
+export const cashClosingStatusEnum = pgEnum('cash_closing_status', [
+  'received',
+  'submitted',
+  'confirmed',
+  'returned',
+]);
+
+/**
+ * Sổ chốt ca của két tiền ở quầy: quán một két, mỗi ngày mỗi ca một sổ. Pha chế nhận két đầu ca rồi chốt
+ * cuối ca. Đầu ca hệ thống tính = tổng thực − phong bì của sổ chốt gần nhất. Tiền tính đủ đồng.
+ */
+export const cashClosings = pgTable(
+  'cash_closings',
+  {
+    id: id(),
+    companyId: companyId(),
+    date: date('date').notNull(),
+    shiftId: uuid('shift_id').references(() => shifts.id, { onDelete: 'set null' }),
+    /** Tên ca chụp lại, để sổ cũ còn đọc được khi ca bị xoá. */
+    shiftName: text('shift_name').notNull(),
+    receiverId: uuid('receiver_id').references(() => employees.id),
+    receivedAt: timestamptz('received_at').notNull(),
+    /** Đầu ca theo sổ trước; NULL là chưa có sổ trước nên người nhận tự nhập. */
+    openingExpected: money('opening_expected'),
+    /** Đầu ca người nhận đếm được; dùng để tính tổng sổ sách của ca này. */
+    opening: money('opening').notNull(),
+    /** Lý do khi đầu ca đếm được khác đầu ca theo sổ trước (lệch giao ca). */
+    openingNote: text('opening_note'),
+    closerId: uuid('closer_id').references(() => employees.id),
+    closedAt: timestamptz('closed_at'),
+    cashRevenue: money('cash_revenue'),
+    transferRevenue: money('transfer_revenue'),
+    expenseTotal: money('expense_total'),
+    expected: money('expected'),
+    counted: money('counted'),
+    diff: money('diff'),
+    envelope: money('envelope').notNull().default(0),
+    envelopeCollectedBy: uuid('envelope_collected_by').references(() => employees.id),
+    envelopeCollectedAt: timestamptz('envelope_collected_at'),
+    /** Ghi chú của người chốt, bắt buộc khi lệch khác 0. */
+    note: text('note'),
+    /** Số ảnh phiếu POS đã chọn lúc chốt; ảnh chưa được lưu tới khi có nơi lưu. */
+    photoCount: integer('photo_count').notNull().default(0),
+    status: cashClosingStatusEnum('status').notNull().default('received'),
+    reviewedBy: uuid('reviewed_by').references(() => employees.id),
+    reviewedAt: timestamptz('reviewed_at'),
+    reviewNote: text('review_note'),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    unique('cash_closings_company_date_shift_unique').on(t.companyId, t.date, t.shiftId).nullsNotDistinct(),
+    index('cash_closings_company_closed_idx').on(t.companyId, t.closedAt),
+    check('cash_closings_envelope_range', sql`${t.envelope} >= 0`),
+  ],
+).enableRLS();
+
+/** Số tờ từng mệnh giá của một sổ. Lọc công ty qua `cash_closings`. */
+export const cashClosingCounts = pgTable(
+  'cash_closing_counts',
+  {
+    closingId: uuid('closing_id')
+      .notNull()
+      .references(() => cashClosings.id, { onDelete: 'cascade' }),
+    denomination: integer('denomination').notNull(),
+    notes: integer('notes').notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.closingId, t.denomination] })],
+).enableRLS();
+
+/** Các khoản chi lấy từ két trong ca. Lọc công ty qua `cash_closings`. */
+export const cashExpenses = pgTable(
+  'cash_expenses',
+  {
+    id: id(),
+    closingId: uuid('closing_id')
+      .notNull()
+      .references(() => cashClosings.id, { onDelete: 'cascade' }),
+    amount: money('amount').notNull(),
+    reason: text('reason').notNull(),
+    sortOrder: integer('sort_order').notNull().default(0),
+  },
+  (t) => [index('cash_expenses_closing_idx').on(t.closingId)],
+).enableRLS();
+
 /** Quy định phạt của quán: mỗi lần vi phạm quy ra số sẹo, số tiền hoặc cả hai. */
 export const penaltyRules = pgTable(
   'penalty_rules',

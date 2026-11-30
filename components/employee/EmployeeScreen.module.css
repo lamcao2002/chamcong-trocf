@@ -1254,3 +1254,118 @@
 .penCancelled .penStrike {
   text-decoration: line-through;
 }
+
+.cashLines {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 6px 12px;
+  margin: 12px 0;
+}
+
+.cashLines dt {
+  color: var(--text-muted);
+}
+
+.cashLines dd {
+  margin: 0;
+  text-align: right;
+}
+
+.cashExpense {
+  display: grid;
+  gap: 6px;
+  margin-bottom: 10px;
+}
+
+.cashExpenseAmount {
+  display: flex;
+  gap: 8px;
+}
+
+.cashTable {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 14px;
+}
+
+.cashTable th,
+.cashTable td {
+  padding: 4px 6px;
+  border-bottom: 1px solid var(--border);
+  text-align: right;
+}
+
+.cashTable thead th {
+  color: var(--text-muted);
+  font-weight: 500;
+}
+
+.cashTable td:nth-child(2) {
+  width: 38%;
+}
+
+.cashPhotos {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.cashPhoto {
+  position: relative;
+  width: 88px;
+  height: 88px;
+}
+
+.cashPhoto img {
+  width: 100%;
+  height: 100%;
+  border-radius: var(--radius-md);
+  object-fit: cover;
+}
+
+.cashPhoto button {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  width: 24px;
+  height: 24px;
+  border: 1px solid var(--border);
+  border-radius: 50%;
+  background: var(--surface);
+  color: var(--text);
+  cursor: pointer;
+}
+
+.cashPhotoAdd {
+  display: grid;
+  place-items: center;
+  align-content: center;
+  gap: 4px;
+  width: 88px;
+  height: 88px;
+  border: 1px dashed var(--border);
+  border-radius: var(--radius-md);
+  color: var(--text-muted);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.cashPhotoAdd input {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+}
+
+.cashReceive {
+  display: grid;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.cashActions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 10px;
+}
