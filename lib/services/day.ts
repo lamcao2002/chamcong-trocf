@@ -1,10 +1,20 @@
 import 'server-only';
-import { and, asc, between, eq, gte, inArray, isNull, lt, or } from 'drizzle-orm';
+import { and, asc, between, desc, eq, gte, inArray, isNull, lt, or } from 'drizzle-orm';
 import { notFound } from '@/lib/api/errors';
 import { scopeToCompany, scopeToStaff, type AuthContext } from '@/lib/auth/policy';
 import { getDb, type Db } from '@/lib/db/client';
-import { approvals, attendanceLogs, dayRecords, employees, positions, shifts } from '@/lib/db/schema';
+import {
+  approvals,
+  attendanceLogs,
+  dayRecords,
+  employees,
+  explanations,
+  positions,
+  requests,
+  shifts,
+} from '@/lib/db/schema';
 import { vietnamToday } from '@/lib/domain/date';
+import { requestSummary } from '@/lib/domain/request-text';
 import { addDays, atMinute } from '@/lib/engine/time';
 import type { DayRecord, Suggestion } from '@/lib/engine/types';
 import { computeDaysLive, firstLiveDay } from './recompute';
@@ -122,10 +132,48 @@ export async function getDayDetail(ctx: AuthContext, employeeId: string, date: s
     .from(shifts)
     .where(scopeToCompany(ctx, shifts.companyId));
 
-  const approved = await db
-    .select()
-    .from(approvals)
-    .where(and(eq(approvals.employeeId, employeeId), eq(approvals.date, date), isNull(approvals.revokedAt)));
+  const [approved, explained, requestRows] = await Promise.all([
+    db
+      .select()
+      .from(approvals)
+      .where(
+        and(eq(approvals.employeeId, employeeId), eq(approvals.date, date), isNull(approvals.revokedAt)),
+      ),
+    db
+      .select({
+        shiftId: explanations.shiftId,
+        reason: explanations.reason,
+        status: explanations.status,
+        sentAt: explanations.createdAt,
+      })
+      .from(explanations)
+      .where(and(eq(explanations.employeeId, employeeId), eq(explanations.date, date))),
+    // Đơn đóng được lỗi của ca, cả đơn đã duyệt hay từ chối, để tra lại sau khi xử lý
+    db
+      .select({
+        id: requests.id,
+        type: requests.type,
+        status: requests.status,
+        payload: requests.payload,
+        reason: requests.reason,
+        createdAt: requests.createdAt,
+      })
+      .from(requests)
+      .where(
+        and(
+          eq(requests.employeeId, employeeId),
+          eq(requests.fromDate, date),
+          inArray(requests.type, ['forgot', 'late_early']),
+        ),
+      )
+      .orderBy(desc(requests.createdAt)),
+  ]);
+  const nameOf = (shiftId: unknown) => library.find(({ id }) => id === shiftId)?.name ?? null;
+  const dayRequests = requestRows.map(({ payload, ...row }) => ({
+    ...row,
+    shiftId: (payload as { shiftId?: string | null }).shiftId ?? null,
+    summary: requestSummary(row.type, payload as Record<string, unknown>, nameOf),
+  }));
 
   // Khung đọc kéo sang hôm sau cho ca đêm: lần chấm hôm sau chỉ hiện khi ngày công này dùng nó
   const minuteOf = (at: Date | string) => Math.floor(new Date(at).getTime() / 60_000);
@@ -136,7 +184,16 @@ export async function getDayDetail(ctx: AuthContext, employeeId: string, date: s
     .map((row) => ({ ...row, day: vietnamToday(row.at) }))
     .filter(({ at, day }) => day === date || used.has(minuteOf(at)));
 
-  return { employee, date, punches: shown, records, approvals: approved, shifts: library };
+  return {
+    employee,
+    date,
+    punches: shown,
+    records,
+    approvals: approved,
+    explanations: explained,
+    requests: dayRequests,
+    shifts: library,
+  };
 }
 
 export type DayDetail = Awaited<ReturnType<typeof getDayDetail>>;

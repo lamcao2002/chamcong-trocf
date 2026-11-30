@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { daySymbol } from './symbols';
+import { countDayGroups, daySymbol } from './symbols';
 
 const day = (status: Parameters<typeof daySymbol>[0][number]['status'], otApproved = 0) => ({
   status,
@@ -39,5 +39,18 @@ describe('daySymbol', () => {
 
   it('không có dòng nào là ô trống', () => {
     expect(daySymbol([]).key).toBe('trong');
+  });
+});
+
+describe('countDayGroups', () => {
+  it('đếm số ngày theo nhóm màu, ngày trống không thuộc nhóm nào', () => {
+    const counts = countDayGroups(['du', 'ot_duyet', 'muon', 'nua', 'ca', 'vang', 'thieu', 'thieu', 'trong']);
+    expect(Object.fromEntries(counts.map(({ key, days }) => [key, days]))).toEqual({
+      du: 2,
+      chu_y: 3,
+      xu_ly: 3,
+      phep: 0,
+      le: 0,
+    });
   });
 });

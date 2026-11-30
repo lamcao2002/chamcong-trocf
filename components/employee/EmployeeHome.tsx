@@ -15,7 +15,7 @@ import { PayslipTab } from './PayslipTab';
 import { ProfileTab } from './ProfileTab';
 import { PunchScreen } from './PunchScreen';
 import { RequestSheet } from './RequestSheet';
-import { ScheduleTab } from './ScheduleTab';
+import { ScheduleTab, type RequestPreset } from './ScheduleTab';
 import styles from './EmployeeScreen.module.css';
 
 type EmployeeHomeProps = {
@@ -33,6 +33,7 @@ export function EmployeeHome({ name, role, companyName, brandColor, home }: Empl
   const [sheetOpen, setSheetOpen] = useState(false);
   const [requestsKey, setRequestsKey] = useState(0);
   const [editing, setEditing] = useState<MyRequestView | null>(null);
+  const [preset, setPreset] = useState<RequestPreset | null>(null);
   const [inventory, setInventory] = useState<InventorySource | null>(null);
   const reload = () => setRequestsKey((key) => key + 1);
 
@@ -58,13 +59,24 @@ export function EmployeeHome({ name, role, companyName, brandColor, home }: Empl
         <div hidden={tab !== 'cham'}>
           <PunchScreen home={home} brandColor={brandColor} reloadKey={requestsKey} />
         </div>
-        {tab === 'lich' ? <ScheduleTab brandColor={brandColor} /> : null}
+        {tab === 'lich' ? (
+          <ScheduleTab
+            brandColor={brandColor}
+            reloadKey={requestsKey}
+            onRequest={(next) => {
+              setEditing(null);
+              setPreset(next);
+              setSheetOpen(true);
+            }}
+          />
+        ) : null}
         {tab === 'luong' ? <PayslipTab brandColor={brandColor} /> : null}
         {tab === 'toi' ? (
           <ProfileTab
             brandColor={brandColor}
             reloadKey={requestsKey}
             onEdit={(request) => {
+              setPreset(null);
               setEditing(request);
               setSheetOpen(true);
             }}
@@ -75,6 +87,7 @@ export function EmployeeHome({ name, role, companyName, brandColor, home }: Empl
           tab={tab}
           onCreate={() => {
             setEditing(null);
+            setPreset(null);
             setSheetOpen(true);
           }}
         />
@@ -83,6 +96,7 @@ export function EmployeeHome({ name, role, companyName, brandColor, home }: Empl
           choices={home.choices}
           brandColor={brandColor}
           editing={editing}
+          preset={preset}
           onClose={() => setSheetOpen(false)}
           onSent={reload}
           onInventory={(source) => {

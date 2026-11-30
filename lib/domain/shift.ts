@@ -49,3 +49,21 @@ export function shiftWorkLabel(shift: ShiftTimes): string {
   const parts = [hours ? `${hours} giờ` : '', rest ? `${rest} phút` : ''].filter(Boolean).join(' ');
   return `Làm ${parts || '0 phút'}${shift.breakStart && shift.breakEnd ? ' (đã trừ nghỉ)' : ''}`;
 }
+
+/**
+ * Ca gần giờ hiện tại nhất để chấm VÀO: ca đang diễn ra, không có thì ca sắp tới hoặc vừa hết gần nhất.
+ * Đúng giờ giao ca thì ca sắp bắt đầu thắng ca vừa hết. `now` là "HH:MM" giờ Việt Nam.
+ */
+export function nearestShift<T extends ShiftTimes>(list: readonly T[], now: string): T | null {
+  const minute = toMinutes(now);
+  const gap = (shift: T) => {
+    const start = toMinutes(shift.startTime);
+    const end = start + shiftSpanMinutes(shift);
+    if (minute < start) return start - minute;
+    return minute < end ? 0 : minute - end + 1;
+  };
+  return list.reduce<T | null>(
+    (best, shift) => (best === null || gap(shift) < gap(best) ? shift : best),
+    null,
+  );
+}

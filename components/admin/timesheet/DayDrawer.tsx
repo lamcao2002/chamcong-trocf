@@ -6,11 +6,22 @@ import { AdjustDrawer, type AdjustTarget } from '@/components/admin/AdjustDrawer
 import { PenaltyDrawer, usePenaltyForm } from '@/components/admin/penalties/PenaltyForm';
 import { useToast } from '@/components/common/useToast';
 import { apiRequest } from '@/lib/api/client';
+import { vietnamToday } from '@/lib/domain/date';
 import { attendanceIssues, penaltyValueLabel } from '@/lib/domain/penalties';
 import { dayStatusLabel, formatClock, formatDate, formatDecimal } from '@/lib/format';
 import type { DayDetail } from '@/lib/services/day';
 import type { PenaltiesOfDayView } from '@/lib/services/penalties';
 import { tokens } from '@/lib/theme/tokens';
+
+const REQUEST_STATUS: Record<string, string> = {
+  pending: 'Chờ duyệt',
+  approved: 'Đã duyệt',
+  rejected: 'Từ chối',
+};
+
+/** "29/11 16:13" theo giờ Việt Nam. */
+const sentAt = (at: Date | string) =>
+  `${formatDate(vietnamToday(new Date(at))).slice(0, 5)} ${formatClock(at)}`;
 
 export type DayTarget = { employeeId: string; name: string; date: string };
 
@@ -117,6 +128,12 @@ export function DayDrawer({ target, onClose, onChanged }: DayDrawerProps) {
           ) : null}
           {detail.records.map((record) => {
             const approval = detail.approvals.find(({ shiftId }) => shiftId === record.shiftId);
+            const explanation = detail.explanations.find(({ shiftId }) => shiftId === record.shiftId);
+            // Đơn muộn/sớm không ghi ca là cả ngày, áp cho mọi ca
+            const related = detail.requests.filter(
+              ({ type, shiftId }) =>
+                shiftId === record.shiftId || (type === 'late_early' && shiftId === null),
+            );
             return (
               <div key={record.shiftId ?? 'none'}>
                 <Flex justify="space-between" align="center" gap={8}>
@@ -133,6 +150,18 @@ export function DayDrawer({ target, onClose, onChanged }: DayDrawerProps) {
                   Muộn {record.lateMin}p{record.waivedLate ? ' (đã tha)' : ''} · Sớm {record.earlyMin}p
                   {record.waivedEarly ? ' (đã tha)' : ''} · OT {record.otApproved}/{record.otProposed}p
                 </Typography.Paragraph>
+                {explanation ? (
+                  <Typography.Paragraph type="secondary" style={{ margin: '0 0 6px' }}>
+                    Giải trình · {sentAt(explanation.sentAt)}: &ldquo;{explanation.reason}&rdquo;
+                  </Typography.Paragraph>
+                ) : null}
+                {related.map((request) => (
+                  <Typography.Paragraph key={request.id} type="secondary" style={{ margin: '0 0 6px' }}>
+                    Đơn · {sentAt(request.createdAt)} · {REQUEST_STATUS[request.status] ?? request.status}:{' '}
+                    {request.summary}
+                    {request.reason ? ` · ${request.reason}` : ''}
+                  </Typography.Paragraph>
+                ))}
                 <Flex wrap gap={8}>
                   <Button
                     onClick={() =>

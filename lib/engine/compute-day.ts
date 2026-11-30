@@ -14,6 +14,8 @@ import type { DayInput, DayRecord, DayStatus, EngineApproval, EngineShift, Sugge
 const DAY_MINUTES = 24 * 60;
 /** Sau mốc này lần vào chưa có lần ra mới thành thiếu giờ, khớp cửa sổ ghép lần ra. */
 const OPEN_SHIFT_MINUTES = 6 * 60;
+/** Dòng ghi chú chép lời giải trình của nhân viên; Hộp việc nhận ra dòng này để gắn nhãn. */
+export const EXPLANATION_PREFIX = 'Giải trình: ';
 
 const REVIEW_FLAGS = new Set(['thieu_vao', 'thieu_ra', 'vang', 'sai_ca', 'gps', 'ngoai_lich', 'ot_cho']);
 
@@ -297,7 +299,7 @@ function noPunchRecord(slot: ShiftPunches, { input, nowMinute }: Context, expect
   }
   if (nowMinute < end) return finish(base);
   const reason = input.explanations.find(({ shiftId }) => shiftId === shift.id)?.reason;
-  return settle({ ...base, flags: ['vang'], notes: reason ? [`Giải trình: ${reason}`] : [] }, input);
+  return settle({ ...base, flags: ['vang'], notes: reason ? [`${EXPLANATION_PREFIX}${reason}`] : [] }, input);
 }
 
 function shiftRecord(slot: ShiftPunches, context: Context, options: ShiftRecordOptions = {}): DayRecord {
@@ -356,7 +358,7 @@ function shiftRecord(slot: ShiftPunches, context: Context, options: ShiftRecordO
   const record: DayRecord = {
     ...blankRecord(input, shift.id, 'du'),
     ...shown,
-    notes: [...shown.notes, ...(explanation ? [`Giải trình: ${explanation}`] : [])],
+    notes: [...shown.notes, ...(explanation ? [`${EXPLANATION_PREFIX}${explanation}`] : [])],
     workedMin: worked,
     cong,
     expectedCong,

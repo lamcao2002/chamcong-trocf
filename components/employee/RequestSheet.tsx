@@ -14,8 +14,10 @@ import type { MyInventoryView } from '@/lib/services/inventory';
 import type { PassableShift } from '@/lib/services/shift-pass';
 import type { MyRequestView } from '@/lib/services/requests';
 import { themeCssVars, tokens } from '@/lib/theme/tokens';
+import { MAX_LATE_MINUTES } from '@/lib/validation/request';
 import { inventoryChoices, SheetPicker, type SheetChoice } from './InventoryCard';
 import type { InventorySource } from './InventorySheet';
+import type { RequestPreset } from './ScheduleTab';
 import { RegisterGrid } from './RegisterCard';
 import {
   ForgotIcon,
@@ -100,6 +102,8 @@ type RequestSheetProps = {
   brandColor: string | null;
   /** Đơn đang sửa từ tab Tôi; null là tạo đơn mới. */
   editing: MyRequestView | null;
+  /** Mở từ thẻ ca ở Lịch & công: loại đơn và ngày, ca điền sẵn. */
+  preset?: RequestPreset | null;
   onClose: () => void;
   onSent: () => void;
   /** Đang trong ca có danh sách: mở bảng đếm (hoặc báo cáo đã gửi) thay cho sheet này. */
@@ -115,6 +119,7 @@ export function RequestSheet({
   choices,
   brandColor,
   editing,
+  preset = null,
   onClose,
   onSent,
   onInventory,
@@ -153,7 +158,7 @@ export function RequestSheet({
 
   useEffect(() => {
     if (!open) return;
-    setType(editing ? (editing.type as RequestType) : 'leave');
+    setType(editing ? (editing.type as RequestType) : (preset?.type ?? 'leave'));
     setInventory(null);
     setFormDirty(false);
     setPicked([]);
@@ -162,7 +167,7 @@ export function RequestSheet({
       if (result.ok) setBalance(result.balance);
     });
     void loadRegistration();
-  }, [open, editing]);
+  }, [open, editing, preset]);
 
   const canRegister = registration !== null && registration.shifts.length > 0;
   const types = TYPES.filter(({ value }) => value !== 'shift_register' || canRegister);
@@ -413,13 +418,15 @@ export function RequestSheet({
 
       {registering || counting ? null : (
         <Form
-          key={editing?.id ?? 'new'}
+          key={editing?.id ?? (preset ? `${preset.type}-${String(preset.values.date)}` : 'new')}
           form={form}
           layout="vertical"
           requiredMark={false}
           preserve={false}
           initialValues={
-            editing ? formValuesOf(editing) : { leaveType: 'annual', when: 'after', kind: 'late' }
+            editing
+              ? formValuesOf(editing)
+              : { leaveType: 'annual', when: 'after', kind: 'late', ...preset?.values }
           }
           onValuesChange={() => setFormDirty(true)}
         >
@@ -495,7 +502,7 @@ export function RequestSheet({
                 <Input type="date" />
               </Form.Item>
               <Form.Item label="Số phút" name="minutes" rules={required}>
-                <InputNumber min={1} max={480} style={{ width: '100%' }} />
+                <InputNumber min={1} max={MAX_LATE_MINUTES} style={{ width: '100%' }} />
               </Form.Item>
               <Form.Item
                 label="Ca"

@@ -220,6 +220,17 @@
   line-height: 20px;
 }
 
+.explained {
+  align-self: flex-start;
+  padding: 0 8px;
+  border-radius: var(--radius-pill);
+  background: var(--info-bg);
+  color: var(--info-fg);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 20px;
+}
+
 .proposal {
   align-self: flex-start;
   padding: 2px 10px;

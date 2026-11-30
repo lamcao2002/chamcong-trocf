@@ -1,4 +1,5 @@
 import 'server-only';
+import { EXPLANATION_PREFIX } from '@/lib/engine/compute-day';
 import { and, eq, gte, lte, ne } from 'drizzle-orm';
 import { scopeToCompany, scopeToStaff, type AuthContext } from '@/lib/auth/policy';
 import { getDb } from '@/lib/db/client';
@@ -107,6 +108,8 @@ function recordItems(
         description: text,
         suggestion: proposal,
         evidence: record.notes,
+        /** Nhân viên đã gửi giải trình cho ca này; lời giải trình nằm trong `evidence`. */
+        explained: record.notes.some((line) => line.startsWith(EXPLANATION_PREFIX)),
         inAt: record.inAt,
         outAt: record.outAt,
         shiftStartAt: start === null ? null : atMinute(record.date, start),
@@ -201,6 +204,7 @@ export async function inboxBetween(ctx: AuthContext, from: string, to: string, n
         description: requestSummary(request.type, request.payload as Record<string, unknown>, shiftName),
         suggestion: null,
         evidence: request.reason ? [`Lý do: ${request.reason}`] : [],
+        explained: false,
         inAt: null,
         outAt: null,
         shiftStartAt: null,

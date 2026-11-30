@@ -485,6 +485,86 @@ describe('giải trình (US32)', () => {
     expect(await record(id)).toMatchObject({ cong: 1 });
   });
 
+  it('thẻ ca ở Lịch & công: lỗi, đơn và giải trình đã gửi; quản lý xử lý thì báo nhân viên', async () => {
+    const { id, session } = await newEmployee();
+    await punch(id, yesterday, 'in', '07:20');
+    await schedule(id, yesterday, [shifts.SANG.id]);
+    const shiftRow = async () => {
+      const { timesheet } = (
+        await api('GET', `/app/timesheet?month=${yesterday.slice(0, 7)}`, { cookie: session })
+      ).body;
+      const day = timesheet.days.find((row: any) => row.date === yesterday);
+      return day.records.find((row: any) => row.shiftId === shifts.SANG.id);
+    };
+
+    const before = await shiftRow();
+    expect(before).toMatchObject({
+      shiftHours: `${shifts.SANG.startTime.slice(0, 5)}–${shifts.SANG.endTime.slice(0, 5)}`,
+      explanation: null,
+      approval: null,
+      requests: [],
+    });
+    expect(before.flags).toContain('thieu_ra');
+    expect(before.lateMin).toBeGreaterThan(0);
+
+    const forgot = {
+      type: 'forgot',
+      date: yesterday,
+      shiftId: shifts.SANG.id,
+      outTime: '12:00',
+      reason: 'Quên bấm ra ca',
+    };
+    expect((await send(session, forgot)).status).toBe(201);
+    const late = {
+      type: 'late_early',
+      kind: 'late',
+      date: yesterday,
+      minutes: before.lateMin,
+      shiftId: shifts.SANG.id,
+      reason: 'Xe hỏng giữa đường',
+    };
+    expect((await send(session, late)).status).toBe(201);
+    const reason = 'Điện thoại hết pin lúc ra ca';
+    await explain(session, { date: yesterday, shiftId: shifts.SANG.id, reason });
+
+    const sent = await shiftRow();
+    expect(sent.explanation).toMatchObject({ reason, status: 'pending' });
+    expect(sent.explanation.sentAt).toBeTruthy();
+    expect(sent.requests.map(({ type, kind, status }: any) => [type, kind, status]).sort()).toEqual([
+      ['forgot', null, 'pending'],
+      ['late_early', 'late', 'pending'],
+    ]);
+
+    const { inbox } = (await api('GET', `/inbox?period=${yesterday.slice(0, 7)}`, { cookie: admin })).body;
+    const item = inbox.items.find((row: any) => row.employeeId === id && row.shiftId === shifts.SANG.id);
+    expect(item.explained).toBe(true);
+    const { day } = (await api('GET', `/day/${id}/${yesterday}`, { cookie: admin })).body;
+    expect(day.explanations).toMatchObject([{ shiftId: shifts.SANG.id, reason }]);
+    expect(day.requests).toHaveLength(2);
+
+    await api('POST', '/approvals', {
+      cookie: admin,
+      body: {
+        employeeId: id,
+        date: yesterday,
+        shiftId: shifts.SANG.id,
+        approveMissing: true,
+        note: 'Đã xem camera',
+      },
+    });
+    expect((await shiftRow()).approval).toMatchObject({ note: 'Đã xem camera' });
+    const { notifications } = (await api('GET', '/app/notifications', { cookie: session })).body;
+    expect(notifications.map(({ title }: any) => title)).toContain('Giải trình đã được xử lý');
+
+    // Duyệt lại ca đã đóng giải trình không báo lần nữa
+    await api('POST', '/approvals', {
+      cookie: admin,
+      body: { employeeId: id, date: yesterday, shiftId: shifts.SANG.id, waiveLate: true },
+    });
+    const again = (await api('GET', '/app/notifications', { cookie: session })).body.notifications;
+    expect(again.filter(({ title }: any) => title === 'Giải trình đã được xử lý')).toHaveLength(1);
+  });
+
   it('giải trình cho dòng không gắn ca, gửi lại không trùng', async () => {
     const { id, session } = await newEmployee();
     const body = { date: yesterday, shiftId: null, reason: 'Chấm nhầm giờ hôm qua' };

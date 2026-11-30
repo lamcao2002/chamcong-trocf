@@ -3,7 +3,8 @@ import { isoDate, requiredText, timeOfDay, uuid } from './common';
 
 const MAX_LEAVE_DAYS = 31;
 const MAX_SWAP_DAYS = 31;
-const MAX_LATE_MINUTES = 480;
+/** Số phút tối đa của một đơn Muộn/sớm. */
+export const MAX_LATE_MINUTES = 480;
 const MAX_REGISTER_CELLS = 100;
 
 const reason = requiredText(500);

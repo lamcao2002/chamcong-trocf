@@ -1,5 +1,5 @@
 import 'server-only';
-import { and, count, eq, isNull, sql } from 'drizzle-orm';
+import { and, count, eq, isNull, ne, sql } from 'drizzle-orm';
 import { ApiError, notFound } from '@/lib/api/errors';
 import { isUniqueViolation } from '@/lib/api/server';
 import { writeAudit, type Tx } from '@/lib/audit';
@@ -7,8 +7,10 @@ import { scopeToStaff, type AuthContext } from '@/lib/auth/policy';
 import { getDb } from '@/lib/db/client';
 import { approvals, employees, explanations, shifts } from '@/lib/db/schema';
 import { vietnamToday } from '@/lib/domain/date';
+import { formatDate } from '@/lib/format';
 import type { ApprovalInput } from '@/lib/validation/approval';
 import { actorOf } from './actor';
+import { notify } from './notifications';
 import { recomputeDays } from './recompute';
 import { assertOwned } from './references';
 
@@ -51,13 +53,13 @@ export async function assertCanDecide(tx: Tx, ctx: AuthContext, employeeId: stri
 
 const sameShift = (shiftId: string | null) => sql`${approvals.shiftId} is not distinct from ${shiftId}`;
 
-/** Giải trình đi theo quyết định của ngày: duyệt thì đóng, hoàn duyệt thì mở lại (C9). */
+/** Giải trình đi theo quyết định của ngày: duyệt thì đóng, hoàn duyệt thì mở lại (C9). Trả dòng vừa đổi. */
 async function setExplanationStatus(
   tx: Tx,
   { employeeId, date, shiftId }: { employeeId: string; date: string; shiftId: string | null },
   status: 'pending' | 'approved',
 ) {
-  await tx
+  return tx
     .update(explanations)
     .set({ status })
     .where(
@@ -65,8 +67,10 @@ async function setExplanationStatus(
         eq(explanations.employeeId, employeeId),
         eq(explanations.date, date),
         sql`${explanations.shiftId} is not distinct from ${shiftId}`,
+        ne(explanations.status, status),
       ),
-    );
+    )
+    .returning({ id: explanations.id });
 }
 
 type ApprovalTarget = Pick<ApprovalInput, 'employeeId' | 'date' | 'shiftId'>;
@@ -106,7 +110,23 @@ export async function writeApproval(
         .values({ companyId: ctx.company.id, employeeId, date, shiftId, ...decision, ...by })
         .returning();
 
-  await setExplanationStatus(tx, { employeeId, date, shiftId }, 'approved');
+  const closed = await setExplanationStatus(tx, { employeeId, date, shiftId }, 'approved');
+  // Nhân viên đã giải trình thì báo kết quả, để họ không phải mở app dò lại
+  if (closed.length > 0) {
+    const [shift] = shiftId
+      ? await tx.select({ name: shifts.name }).from(shifts).where(eq(shifts.id, shiftId))
+      : [];
+    await notify(tx, [
+      {
+        companyId: ctx.company.id,
+        employeeId,
+        kind: 'explanation',
+        title: 'Giải trình đã được xử lý',
+        body: `${shift?.name ?? 'Ngày công'} · ${formatDate(date).slice(0, 5)}`,
+        href: '#/lich',
+      },
+    ]);
+  }
   await writeAudit(tx, actorOf(ctx), {
     action: before ? 'approval.update' : 'approval.create',
     entity: 'approval',

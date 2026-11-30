@@ -175,6 +175,7 @@ export function InboxPanel({ overview, inbox, brandColor }: InboxPanelProps) {
       </span>
       <span className={styles.rowMeta}>
         <span className={styles.kind}>{item.kindLabel}</span>
+        {item.explained ? <span className={styles.explained}>Có giải trình</span> : null}
         {item.shiftName ? <span className={styles.muted}>{item.shiftName}</span> : null}
       </span>
       <span className={styles.rowText}>{item.description}</span>
