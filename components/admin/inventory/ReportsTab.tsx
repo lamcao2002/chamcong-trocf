@@ -7,7 +7,13 @@ import { CheckOutlined, CloseOutlined } from '@ant-design/icons';
 import { useToast } from '@/components/common/useToast';
 import { apiRequest } from '@/lib/api/client';
 import { vietnamToday } from '@/lib/domain/date';
-import { groupByKind, isMismatch, quantityDiff } from '@/lib/domain/inventory';
+import {
+  groupByKind,
+  INVENTORY_LOCATION_LABELS,
+  isMismatch,
+  needsReason,
+  quantityDiff,
+} from '@/lib/domain/inventory';
 import { formatClock, formatDate, formatDecimal } from '@/lib/format';
 import type { InventoryReportDetail, InventoryReportRow } from '@/lib/services/inventory';
 import { themeCssVars, tokens } from '@/lib/theme/tokens';
@@ -32,13 +38,20 @@ const moment = (iso: string) => `${formatClock(iso)} ${formatDate(vietnamToday(n
 
 const signed = (value: number) => (value > 0 ? `+${formatDecimal(value)}` : formatDecimal(value));
 
+/** Kiểm kho đếm món lệch; kiểm quầy giảm là đã dùng nên chỉ đếm món dư. */
 function MismatchTag({ row }: { row: InventoryReportRow }) {
+  const counter = row.location === 'quay';
   return row.mismatchCount > 0 ? (
-    <Tag color="error">{row.mismatchCount} món lệch</Tag>
+    <Tag color="error">
+      {row.mismatchCount} món {counter ? 'dư' : 'lệch'}
+    </Tag>
   ) : (
-    <Tag color="success">Khớp hết</Tag>
+    <Tag color="success">{counter ? 'Không dư' : 'Khớp hết'}</Tag>
   );
 }
+
+const placeTitle = (row: InventoryReportRow) =>
+  `Kiểm ${INVENTORY_LOCATION_LABELS[row.location].toLowerCase()}`;
 
 function decisionText(row: InventoryReportRow) {
   if (row.status === 'pending') return 'Chưa ai xử lý';
@@ -47,6 +60,7 @@ function decisionText(row: InventoryReportRow) {
 }
 
 function LinesTable({ report }: { report: InventoryReportDetail }) {
+  const counter = report.location === 'quay';
   return (
     <div className={styles.tableScroll}>
       <table className={styles.lines}>
@@ -54,13 +68,13 @@ function LinesTable({ report }: { report: InventoryReportDetail }) {
           <tr>
             <th scope="col">Món</th>
             <th scope="col" className={styles.num}>
-              Hiện có
+              Sổ sách
             </th>
             <th scope="col" className={styles.num}>
               Đếm
             </th>
             <th scope="col" className={styles.num}>
-              Lệch
+              {counter ? 'Đã dùng' : 'Lệch'}
             </th>
           </tr>
         </thead>
@@ -76,8 +90,8 @@ function LinesTable({ report }: { report: InventoryReportDetail }) {
                 ]
               : []),
             ...rows.map((line) => {
-              const off = isMismatch(line.expected, line.counted);
-              // Số hiện có đã bị đổi sau lúc gửi: duyệt sẽ ghi đè bằng số đếm
+              const off = needsReason(report.location, line.expected, line.counted);
+              // Số đã đổi sau lúc gửi (đơn kho, sửa danh mục): duyệt chỉ cộng trừ phần chênh lệch
               const moved =
                 report.status === 'pending' &&
                 line.current !== null &&
@@ -92,7 +106,7 @@ function LinesTable({ report }: { report: InventoryReportDetail }) {
                     ) : null}
                     {moved ? (
                       <div className={styles.muted}>
-                        Số hiện có đã đổi thành {formatDecimal(line.current!)}
+                        Số đang ghi đã đổi thành {formatDecimal(line.current!)} sau lúc gửi
                       </div>
                     ) : null}
                   </td>
@@ -101,7 +115,11 @@ function LinesTable({ report }: { report: InventoryReportDetail }) {
                     <strong>{formatDecimal(line.counted)}</strong>
                   </td>
                   <td className={styles.num}>
-                    {off ? signed(quantityDiff(line.expected, line.counted)) : '—'}
+                    {counter
+                      ? formatDecimal(line.used ?? 0)
+                      : off
+                        ? signed(quantityDiff(line.expected, line.counted))
+                        : '—'}
                   </td>
                 </tr>
               );
@@ -179,7 +197,7 @@ export function ReportsTab({ reports }: ReportsTabProps) {
       toast.error(result.error);
       return;
     }
-    toast.success(decision === 'approve' ? 'Đã duyệt, số hiện có đã cập nhật' : 'Đã từ chối, giữ số cũ');
+    toast.success(decision === 'approve' ? 'Đã duyệt, số đã cập nhật' : 'Đã từ chối, giữ số cũ');
     close();
     startRefresh(() => router.refresh());
   };
@@ -223,13 +241,16 @@ export function ReportsTab({ reports }: ReportsTabProps) {
               <button
                 type="button"
                 className={styles.row}
-                aria-label={`${row.employeeName}, ${row.sheetName}, ${formatDate(row.date)}, ${STATUS_LABELS[row.status]}`}
+                aria-label={`${row.employeeName}, ${row.sheetName}, ${placeTitle(row)}, ${formatDate(row.date)}, ${STATUS_LABELS[row.status]}`}
                 onClick={() => setOpenId(row.id)}
               >
                 <span className={styles.rowMain}>
                   <span>
                     <strong>{row.employeeName}</strong>
-                    <span className={styles.muted}> · {row.sheetName}</span>
+                    <span className={styles.muted}>
+                      {' '}
+                      · {row.sheetName} · {placeTitle(row)}
+                    </span>
                   </span>
                   <span>
                     {formatDate(row.date)}
@@ -252,7 +273,7 @@ export function ReportsTab({ reports }: ReportsTabProps) {
 
       <Drawer
         open={open !== null}
-        title={open ? `${open.employeeName} · ${open.sheetName}` : ''}
+        title={open ? `${open.employeeName} · ${open.sheetName} · ${placeTitle(open)}` : ''}
         placement={desktop ? 'right' : 'bottom'}
         width={desktop ? Math.max(tokens.formDrawerWidth, 640) : '100%'}
         height="100%"
@@ -332,7 +353,8 @@ export function ReportsTab({ reports }: ReportsTabProps) {
               style={{ marginTop: 6 }}
             />
             <Typography.Paragraph type="secondary" style={{ marginTop: 8 }}>
-              Duyệt: số đếm của từng món thành số hiện có mới. Từ chối: giữ số hiện có như cũ.
+              Duyệt: cộng trừ phần chênh lệch (số đếm trừ sổ sách) vào{' '}
+              {open?.location === 'quay' ? 'quầy' : 'kho'}, ghi vào Lịch sử. Từ chối: giữ nguyên số.
             </Typography.Paragraph>
           </div>
         ) : null}

@@ -12,6 +12,14 @@ import { inventoryItemSchema, type InventoryItemInput, type InventoryKind } from
 import styles from './inventory.module.css';
 
 const UNITS = ['cái', 'chai', 'lon', 'hộp', 'gói', 'túi', 'kg', 'gam', 'lít', 'ml', 'bộ', 'cuộn'];
+/** Nguyên liệu đang dùng ở quầy đo theo ml hoặc gam. */
+const COUNTER_UNITS = ['ml', 'gam'];
+
+const unitOptions = (units: readonly string[]) => ({
+  options: units.map((value) => ({ value })),
+  filterOption: (input: string, option?: { value: string }) =>
+    option?.value.startsWith(input.toLowerCase()) ?? false,
+});
 
 type Filter = 'all' | InventoryKind;
 
@@ -37,8 +45,35 @@ export function CatalogTab({ list }: { list: InventoryListView }) {
   const count = (kind: Filter) =>
     kind === 'all' ? items.length : items.filter((item) => item.kind === kind).length;
 
-  const openItem = ({ id, kind, name, unit, quantity, note }: InventoryItemView) =>
-    drawer.openWith({ kind, name, unit, quantity, note }, id);
+  const kind = Form.useWatch('kind', drawer.form) as InventoryKind | undefined;
+  const unit = Form.useWatch('unit', drawer.form) as string | undefined;
+  const counterUnit = Form.useWatch('counterUnit', drawer.form) as string | undefined;
+  const ingredient = kind === 'nguyen_lieu';
+
+  const openItem = ({
+    id,
+    kind: itemKind,
+    name,
+    unit: itemUnit,
+    quantity,
+    counterUnit: itemCounterUnit,
+    perUnit,
+    counterQuantity,
+    note,
+  }: InventoryItemView) =>
+    drawer.openWith(
+      {
+        kind: itemKind,
+        name,
+        unit: itemUnit,
+        quantity,
+        counterUnit: itemCounterUnit ?? 'ml',
+        perUnit: perUnit ?? 1,
+        counterQuantity,
+        note,
+      },
+      id,
+    );
   const used = editing ? sheetsOf(editing.id) : [];
 
   return (
@@ -67,7 +102,10 @@ export function CatalogTab({ list }: { list: InventoryListView }) {
             drawer.openWith({
               kind: filter === 'nguyen_lieu' ? 'nguyen_lieu' : 'vat_dung',
               quantity: 0,
-              unit: 'cái',
+              unit: filter === 'nguyen_lieu' ? 'hộp' : 'cái',
+              counterUnit: 'ml',
+              perUnit: 1,
+              counterQuantity: 0,
             })
           }
         >
@@ -75,8 +113,8 @@ export function CatalogTab({ list }: { list: InventoryListView }) {
         </Button>
       </div>
       <p className={styles.muted}>
-        Nhập mọi vật dụng, nguyên liệu cần kiểm ở đây rồi lấy vào phiếu kiểm kê. Số hiện có là số chung của
-        quán: phiếu nào được duyệt cũng cập nhật số này.
+        Nhập mọi vật dụng, nguyên liệu cần kiểm ở đây rồi lấy vào phiếu kiểm kê. Nguyên liệu có số ở kho (chưa
+        mở) và ở quầy (đang dùng); vật dụng có một số. Mọi lần số đổi đều ghi vào Lịch sử.
       </p>
 
       {shown.length === 0 ? (
@@ -103,9 +141,23 @@ export function CatalogTab({ list }: { list: InventoryListView }) {
                           {item.note ? ` · ${item.note}` : ''}
                         </span>
                       </span>
-                      <span className={styles.qty}>
-                        {formatDecimal(item.quantity)} <span className={styles.muted}>{item.unit}</span>
-                      </span>
+                      {item.kind === 'nguyen_lieu' ? (
+                        <span className={styles.stockQty}>
+                          <span>
+                            <span className={styles.muted}>Kho </span>
+                            {formatDecimal(item.quantity)} <span className={styles.muted}>{item.unit}</span>
+                          </span>
+                          <span>
+                            <span className={styles.muted}>Quầy </span>
+                            {formatDecimal(item.counterQuantity)}{' '}
+                            <span className={styles.muted}>{item.counterUnit ?? item.unit}</span>
+                          </span>
+                        </span>
+                      ) : (
+                        <span className={styles.qty}>
+                          {formatDecimal(item.quantity)} <span className={styles.muted}>{item.unit}</span>
+                        </span>
+                      )}
                     </button>
                   </li>
                 );
@@ -150,20 +202,63 @@ export function CatalogTab({ list }: { list: InventoryListView }) {
           <Form.Item label="Tên món" name="name">
             <Input placeholder="VD: Ly thuỷ tinh cao, Sữa đặc" maxLength={80} />
           </Form.Item>
-          <Form.Item label="Đơn vị" name="unit">
-            <AutoComplete
-              options={UNITS.map((value) => ({ value }))}
-              filterOption={(input, option) => option?.value.startsWith(input.toLowerCase()) ?? false}
-              placeholder="cái, chai, kg…"
-            />
+          <Form.Item
+            label={ingredient ? 'Đơn vị ở kho' : 'Đơn vị'}
+            name="unit"
+            extra={ingredient ? 'Hàng chưa mở: hộp, chai, gói, gam…' : undefined}
+          >
+            <AutoComplete {...unitOptions(UNITS)} placeholder="cái, chai, kg…" />
           </Form.Item>
           <Form.Item
-            label="Số lượng hiện có"
+            label={ingredient ? 'Số ở kho' : 'Số lượng hiện có'}
             name="quantity"
-            extra="Nhân viên đếm khác số này thì dòng báo đỏ và phải ghi lý do."
+            extra={
+              ingredient
+                ? 'Kiểm kho đếm khác số này thì dòng báo đỏ và phải ghi lý do.'
+                : 'Nhân viên đếm khác số này thì dòng báo đỏ và phải ghi lý do.'
+            }
           >
-            <InputNumber min={0} max={MAX_QUANTITY} decimalSeparator="," style={{ width: '100%' }} />
+            <InputNumber
+              min={0}
+              max={MAX_QUANTITY}
+              decimalSeparator=","
+              addonAfter={unit}
+              style={{ width: '100%' }}
+            />
           </Form.Item>
+          {ingredient ? (
+            <>
+              <Form.Item label="Đơn vị ở quầy" name="counterUnit" extra="Hàng đang dùng: ml hoặc gam.">
+                <AutoComplete {...unitOptions(COUNTER_UNITS)} placeholder="ml, gam" />
+              </Form.Item>
+              <Form.Item
+                label={`1 ${unit || 'đơn vị kho'} bằng`}
+                name="perUnit"
+                extra="Lấy từ kho 1 đơn vị thì quầy nhận chừng này."
+              >
+                <InputNumber
+                  min={0.01}
+                  max={MAX_QUANTITY}
+                  decimalSeparator=","
+                  addonAfter={counterUnit}
+                  style={{ width: '100%' }}
+                />
+              </Form.Item>
+              <Form.Item
+                label="Số ở quầy"
+                name="counterQuantity"
+                extra="Kiểm quầy đếm ít hơn số này là phần đã dùng."
+              >
+                <InputNumber
+                  min={0}
+                  max={MAX_QUANTITY}
+                  decimalSeparator=","
+                  addonAfter={counterUnit}
+                  style={{ width: '100%' }}
+                />
+              </Form.Item>
+            </>
+          ) : null}
           <Form.Item
             label="Ghi chú cho nhân viên"
             name="note"

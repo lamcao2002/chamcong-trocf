@@ -1,19 +1,22 @@
 import 'server-only';
-import { and, between, count, eq, inArray, isNull } from 'drizzle-orm';
+import { and, between, count, desc, eq, inArray, isNull } from 'drizzle-orm';
 import { notFound } from '@/lib/api/errors';
 import { scopeToCompany, scopeToStaff, type AuthContext } from '@/lib/auth/policy';
 import { getDb } from '@/lib/db/client';
 import {
+  approvals,
   companies,
   employees,
   explanations,
   holidays,
   penalties,
+  requests,
   scheduleCells,
   shifts,
 } from '@/lib/db/schema';
 import { vietnamToday } from '@/lib/domain/date';
 import { nextPeriod, periodByKey, periodOf, previousPeriod } from '@/lib/domain/period';
+import { requestSummary } from '@/lib/domain/request-text';
 import { shiftSpanMinutes, toMinutes } from '@/lib/domain/shift';
 import { daySymbol } from '@/lib/domain/symbols';
 import {
@@ -254,26 +257,37 @@ async function ownRows(ctx: AuthContext, employeeId: string, from: string, to: s
   const db = getDb();
   const [records, library] = await Promise.all([
     readDayRecords(db, ctx.company.id, [employeeId], from, to, now),
-    db.select({ id: shifts.id, name: shifts.name }).from(shifts).where(scopeToCompany(ctx, shifts.companyId)),
+    db
+      .select({ id: shifts.id, name: shifts.name, startTime: shifts.startTime, endTime: shifts.endTime })
+      .from(shifts)
+      .where(scopeToCompany(ctx, shifts.companyId)),
   ]);
   const rows = [...records]
     .sort((a, b) => a.date.localeCompare(b.date))
-    .map((record) => ({
-      date: record.date,
-      shiftId: record.shiftId,
-      shiftName: library.find(({ id }) => id === record.shiftId)?.name ?? null,
-      status: record.status,
-      inAt: record.inAt,
-      outAt: record.outAt,
-      workedMin: record.workedMin,
-      cong: record.cong,
-      lateMin: record.lateMin,
-      earlyMin: record.earlyMin,
-      otProposed: record.otProposed,
-      otApproved: record.otApproved,
-      needsReview: record.needsReview,
-      notes: record.notes,
-    }));
+    .map((record) => {
+      const shift = library.find(({ id }) => id === record.shiftId);
+      return {
+        date: record.date,
+        shiftId: record.shiftId,
+        shiftName: shift?.name ?? null,
+        /** "17:00–22:00". */
+        shiftHours: shift ? `${shift.startTime.slice(0, 5)}–${shift.endTime.slice(0, 5)}` : null,
+        status: record.status,
+        inAt: record.inAt,
+        outAt: record.outAt,
+        workedMin: record.workedMin,
+        cong: record.cong,
+        lateMin: record.lateMin,
+        earlyMin: record.earlyMin,
+        otProposed: record.otProposed,
+        otApproved: record.otApproved,
+        needsReview: record.needsReview,
+        notes: record.notes,
+        flags: record.flags,
+        waivedLate: record.waivedLate,
+        waivedEarly: record.waivedEarly,
+      };
+    });
   return { rows, totals: totalsOf(records) };
 }
 
@@ -289,15 +303,51 @@ export async function getMyTimesheet(ctx: AuthContext, periodKey?: string, now: 
     period.to < today ? period.to : today,
     now,
   );
-  const sent = await getDb()
-    .select({
-      date: explanations.date,
-      shiftId: explanations.shiftId,
-      reason: explanations.reason,
-      status: explanations.status,
-    })
-    .from(explanations)
-    .where(and(eq(explanations.employeeId, employeeId), between(explanations.date, period.from, period.to)));
+  const db = getDb();
+  const [sent, requestRows, decided] = await Promise.all([
+    db
+      .select({
+        date: explanations.date,
+        shiftId: explanations.shiftId,
+        reason: explanations.reason,
+        status: explanations.status,
+        sentAt: explanations.createdAt,
+      })
+      .from(explanations)
+      .where(
+        and(eq(explanations.employeeId, employeeId), between(explanations.date, period.from, period.to)),
+      ),
+    // Đơn đóng được lỗi của ca: quên chấm và muộn/sớm
+    db
+      .select({
+        id: requests.id,
+        type: requests.type,
+        status: requests.status,
+        date: requests.fromDate,
+        payload: requests.payload,
+        createdAt: requests.createdAt,
+      })
+      .from(requests)
+      .where(
+        and(
+          eq(requests.employeeId, employeeId),
+          inArray(requests.type, ['forgot', 'late_early']),
+          between(requests.fromDate, period.from, period.to),
+        ),
+      )
+      .orderBy(desc(requests.createdAt)),
+    db
+      .select({ date: approvals.date, shiftId: approvals.shiftId, note: approvals.note, at: approvals.at })
+      .from(approvals)
+      .where(
+        and(
+          eq(approvals.employeeId, employeeId),
+          between(approvals.date, period.from, period.to),
+          isNull(approvals.revokedAt),
+        ),
+      ),
+  ]);
+  const shiftNameOf = (shiftId: unknown) => rows.find((row) => row.shiftId === shiftId)?.shiftName ?? null;
 
   const dates = datesOf(period.from, period.to);
   return {
@@ -312,6 +362,22 @@ export async function getMyTimesheet(ctx: AuthContext, periodKey?: string, now: 
         .map((row) => ({
           ...row,
           explanation: sent.find((item) => item.date === date && item.shiftId === row.shiftId) ?? null,
+          // Đơn muộn/sớm không ghi ca là cả ngày, áp cho mọi ca
+          requests: requestRows
+            .filter((item) => {
+              const shiftId = (item.payload as { shiftId?: string | null }).shiftId ?? null;
+              const wholeDay = item.type === 'late_early' && shiftId === null;
+              return item.date === date && (wholeDay || shiftId === row.shiftId);
+            })
+            .map(({ id, type, status, payload, createdAt }) => ({
+              id,
+              type,
+              status,
+              kind: (payload as { kind?: string }).kind ?? null,
+              summary: requestSummary(type, payload as Record<string, unknown>, shiftNameOf),
+              createdAt,
+            })),
+          approval: decided.find((item) => item.date === date && item.shiftId === row.shiftId) ?? null,
         }));
       return { date, symbol: daySymbol(records).key, records };
     }),

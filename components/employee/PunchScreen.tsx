@@ -6,6 +6,7 @@ import { App, Button, Tag } from 'antd';
 import { useToast } from '@/components/common/useToast';
 import { apiRequest } from '@/lib/api/client';
 import { nearestZone, type GeoSample } from '@/lib/domain/geo';
+import { nearestShift } from '@/lib/domain/shift';
 import { formatClock } from '@/lib/format';
 import type { AppHome, PunchResult } from '@/lib/services/attendance';
 import { InventoryCard } from './InventoryCard';
@@ -95,6 +96,8 @@ export function PunchScreen({ home, brandColor, reloadKey }: PunchScreenProps) {
   const [clock, setClock] = useState(() => formatClock(home.now));
   const [action, setAction] = useState(home.nextAction);
   const [picked, setPicked] = useState<string | null>(null);
+  /** Ngày có lịch: danh sách ca chỉ mở khi nhân viên bấm "Làm ca khác". */
+  const [choosingOther, setChoosingOther] = useState(false);
   const [result, setResult] = useState<PunchResult | null>(null);
   const [saving, setSaving] = useState(false);
   const [locating, setLocating] = useState(false);
@@ -109,8 +112,18 @@ export function PunchScreen({ home, brandColor, reloadKey }: PunchScreenProps) {
   const scheduledIds = home.shifts.map(({ id }) => id);
   const flexible = home.shiftMode === 'flexible' && home.choices.length > 0;
   const chooses = flexible && action === 'in';
-  const selected = picked ?? scheduledIds.find((id) => home.choices.some((shift) => shift.id === id)) ?? null;
+  // Chọn sẵn ca gần giờ hiện tại: ca trong lịch nếu có, không có lịch thì trong các ca được làm
+  const scheduled = home.choices.filter(({ id }) => scheduledIds.includes(id));
+  const suggested = nearestShift(scheduled.length > 0 ? scheduled : home.choices, clock)?.id ?? null;
+  const selected = picked ?? suggested;
+  const selectedShift = home.choices.find(({ id }) => id === selected) ?? null;
   const offSchedule = selected !== null && !scheduledIds.includes(selected);
+  const showChoices = chooses && (scheduled.length === 0 || choosingOther);
+
+  const followSchedule = () => {
+    setPicked(null);
+    setChoosingOther(false);
+  };
 
   /** Chưa có vị trí thì lấy ngay lúc bấm: chưa có quyền thì trình duyệt hỏi, bị chặn thì chỉ cách bật. */
   const positionNow = async (): Promise<GeoSample | null> => {
@@ -168,6 +181,8 @@ export function PunchScreen({ home, brandColor, reloadKey }: PunchScreenProps) {
     }
     setResult(response.result);
     setAction(action === 'in' ? 'out' : 'in');
+    // Ca sau trong ngày lại theo lịch, không giữ ca vừa chọn tay
+    followSchedule();
     router.refresh();
   };
 
@@ -184,7 +199,15 @@ export function PunchScreen({ home, brandColor, reloadKey }: PunchScreenProps) {
         ))}
         <GpsStatus geo={geo} home={home} onRetry={() => setAttempt(attempt + 1)} />
 
-        {chooses ? (
+        {chooses && !showChoices && selectedShift ? (
+          <p className={styles.chosenShift}>
+            Vào {selectedShift.name} · {selectedShift.startTime}–{selectedShift.endTime}
+            <Button type="link" size="small" onClick={() => setChoosingOther(true)}>
+              Làm ca khác
+            </Button>
+          </p>
+        ) : null}
+        {showChoices ? (
           <div className={styles.choices} role="group" aria-label="Chọn ca">
             {home.choices.map(({ id, code, startTime, endTime }) => (
               <Tag.CheckableTag key={id} checked={selected === id} onChange={() => setPicked(id)}>
@@ -192,6 +215,13 @@ export function PunchScreen({ home, brandColor, reloadKey }: PunchScreenProps) {
               </Tag.CheckableTag>
             ))}
           </div>
+        ) : null}
+        {showChoices && scheduled.length > 0 ? (
+          <p className={styles.chosenShift}>
+            <Button type="link" size="small" onClick={followSchedule}>
+              Theo lịch
+            </Button>
+          </p>
         ) : null}
         {chooses && offSchedule ? <p className={styles.note}>Ca này ngoài lịch, quản lý sẽ duyệt</p> : null}
         {chooses && selected === null ? <p className={styles.note}>Chọn ca trước khi vào</p> : null}

@@ -2,20 +2,24 @@
 
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { Button, Drawer, Form, Grid, Input, InputNumber, Radio, Select, Typography } from 'antd';
-import { CloseOutlined, SendOutlined } from '@ant-design/icons';
+import { CloseOutlined, DeleteOutlined, PlusOutlined, SendOutlined } from '@ant-design/icons';
 import { useConfirmDiscard } from '@/components/common/useConfirmDiscard';
 import { useLeaveGuard } from '@/components/common/useLeaveGuard';
 import { useToast } from '@/components/common/useToast';
 import { apiRequest } from '@/lib/api/client';
+import { MAX_QUANTITY, toCounter } from '@/lib/domain/inventory';
 import { formatDayLabel, formatDecimal } from '@/lib/format';
 import type { AppHome } from '@/lib/services/attendance';
 import type { RegistrationView } from '@/lib/services/registrations';
 import type { MyInventoryView } from '@/lib/services/inventory';
+import type { StockOptions } from '@/lib/services/inventory-stock';
 import type { PassableShift } from '@/lib/services/shift-pass';
 import type { MyRequestView } from '@/lib/services/requests';
 import { themeCssVars, tokens } from '@/lib/theme/tokens';
+import { MAX_LATE_MINUTES } from '@/lib/validation/request';
 import { inventoryChoices, SheetPicker, type SheetChoice } from './InventoryCard';
 import type { InventorySource } from './InventorySheet';
+import type { RequestPreset } from './ScheduleTab';
 import { RegisterGrid } from './RegisterCard';
 import {
   ForgotIcon,
@@ -37,7 +41,12 @@ type RequestType =
   | 'shift_swap'
   | 'shift_pass'
   | 'shift_register'
-  | 'inventory';
+  | 'inventory'
+  | 'nhap_kho'
+  | 'lay_tu_kho';
+
+/** Đơn kho của nguyên liệu, chỉ nhân viên Pha chế thấy; gửi tới API kho riêng. */
+const STOCK_TYPES: readonly RequestType[] = ['nhap_kho', 'lay_tu_kho'];
 
 type Candidate = { id: string; name: string; positionNames: string[] };
 type Balance = { total: number; used: number; remaining: number };
@@ -51,7 +60,14 @@ const TYPES: { value: RequestType; label: string; icon: ReactNode; tone: string 
   { value: 'shift_register', label: 'Đăng ký ca', icon: <RegisterIcon />, tone: 'brand' },
   { value: 'forgot', label: 'Quên chấm', icon: <ForgotIcon />, tone: 'danger' },
   { value: 'inventory', label: 'Kiểm kê', icon: <InventoryIcon />, tone: 'info' },
+  { value: 'nhap_kho', label: 'Nhập kho', icon: <InventoryIcon />, tone: 'brand' },
+  { value: 'lay_tu_kho', label: 'Lấy từ kho', icon: <InventoryIcon />, tone: 'ot' },
 ];
+
+type StockLine = { itemId?: string; quantity?: number | null };
+
+/** Lỗi theo dòng từ server ("lines.0.quantity") thành đường dẫn ô của Form.List. */
+const fieldPath = (name: string) => name.split('.').map((part) => (/^\d+$/.test(part) ? Number(part) : part));
 
 const LEAVE_TYPES = [
   { value: 'annual', label: 'Phép năm' },
@@ -100,6 +116,8 @@ type RequestSheetProps = {
   brandColor: string | null;
   /** Đơn đang sửa từ tab Tôi; null là tạo đơn mới. */
   editing: MyRequestView | null;
+  /** Mở từ thẻ ca ở Lịch & công: loại đơn và ngày, ca điền sẵn. */
+  preset?: RequestPreset | null;
   onClose: () => void;
   onSent: () => void;
   /** Đang trong ca có danh sách: mở bảng đếm (hoặc báo cáo đã gửi) thay cho sheet này. */
@@ -115,6 +133,7 @@ export function RequestSheet({
   choices,
   brandColor,
   editing,
+  preset = null,
   onClose,
   onSent,
   onInventory,
@@ -132,6 +151,8 @@ export function RequestSheet({
   const [passable, setPassable] = useState<PassableShift[] | null>(null);
   const [candidates, setCandidates] = useState<Candidate[] | null>(null);
   const slot = Form.useWatch('slot', form) as string | undefined;
+  const stockLines = Form.useWatch('lines', form) as StockLine[] | undefined;
+  const [stock, setStock] = useState<StockOptions | null>(null);
   const [formDirty, setFormDirty] = useState(false);
   const [saving, setSaving] = useState(false);
   /** Bấm ô Kiểm kê: các phiếu để chọn khi có nhiều phiếu, hoặc lý do chưa kiểm kê được. */
@@ -140,6 +161,7 @@ export function RequestSheet({
 
   const registering = type === 'shift_register';
   const counting = type === 'inventory';
+  const stocking = STOCK_TYPES.includes(type);
   const dirty = registering ? picked.length > 0 || note.trim() !== '' : formDirty;
   useLeaveGuard(open && dirty);
 
@@ -153,7 +175,7 @@ export function RequestSheet({
 
   useEffect(() => {
     if (!open) return;
-    setType(editing ? (editing.type as RequestType) : 'leave');
+    setType(editing ? (editing.type as RequestType) : (preset?.type ?? 'leave'));
     setInventory(null);
     setFormDirty(false);
     setPicked([]);
@@ -161,11 +183,17 @@ export function RequestSheet({
     void apiRequest<{ balance: Balance }>('/api/v1/app/requests', 'GET').then((result) => {
       if (result.ok) setBalance(result.balance);
     });
+    void apiRequest<StockOptions>('/api/v1/app/inventory/requests', 'GET').then((result) => {
+      if (result.ok) setStock({ canRequest: result.canRequest, items: result.items });
+    });
     void loadRegistration();
-  }, [open, editing]);
+  }, [open, editing, preset]);
 
   const canRegister = registration !== null && registration.shifts.length > 0;
-  const types = TYPES.filter(({ value }) => value !== 'shift_register' || canRegister);
+  const types = TYPES.filter(
+    ({ value }) =>
+      (value !== 'shift_register' || canRegister) && (!STOCK_TYPES.includes(value) || stock?.canRequest),
+  );
 
   const shiftOptions = choices.map(({ id, name, startTime, endTime }) => ({
     value: id,
@@ -267,13 +295,21 @@ export function RequestSheet({
         ? { ...rest, date: picked.split('|')[0], shiftId: picked.split('|')[1] }
         : validated;
     setSaving(true);
-    const result = editing
-      ? await apiRequest(`/api/v1/app/requests/${editing.id}`, 'PATCH', { type, ...values })
-      : await apiRequest('/api/v1/app/requests', 'POST', { type, ...values });
+    const result = stocking
+      ? await apiRequest('/api/v1/app/inventory/requests', 'POST', { type, ...values })
+      : editing
+        ? await apiRequest(`/api/v1/app/requests/${editing.id}`, 'PATCH', { type, ...values })
+        : await apiRequest('/api/v1/app/requests', 'POST', { type, ...values });
     setSaving(false);
     if (result.ok) {
       toast.success(
-        editing ? 'Đã sửa đơn' : type === 'shift_pass' ? 'Đã gửi, chờ người nhận đồng ý' : 'Đã gửi đơn',
+        editing
+          ? 'Đã sửa đơn'
+          : type === 'shift_pass'
+            ? 'Đã gửi, chờ người nhận đồng ý'
+            : stocking
+              ? 'Đã gửi đơn kho, chờ quản lý duyệt'
+              : 'Đã gửi đơn',
       );
       onClose();
       onSent();
@@ -281,7 +317,10 @@ export function RequestSheet({
     }
     toast.error(result.error);
     form.setFields(
-      Object.entries(result.fields ?? {}).map(([name, message]) => ({ name, errors: [message] })),
+      Object.entries(result.fields ?? {}).map(([name, message]) => ({
+        name: fieldPath(name),
+        errors: [message],
+      })),
     );
   };
 
@@ -413,13 +452,15 @@ export function RequestSheet({
 
       {registering || counting ? null : (
         <Form
-          key={editing?.id ?? 'new'}
+          key={editing?.id ?? (preset ? `${preset.type}-${String(preset.values.date)}` : 'new')}
           form={form}
           layout="vertical"
           requiredMark={false}
           preserve={false}
           initialValues={
-            editing ? formValuesOf(editing) : { leaveType: 'annual', when: 'after', kind: 'late' }
+            editing
+              ? formValuesOf(editing)
+              : { leaveType: 'annual', when: 'after', kind: 'late', ...preset?.values }
           }
           onValuesChange={() => setFormDirty(true)}
         >
@@ -495,7 +536,7 @@ export function RequestSheet({
                 <Input type="date" />
               </Form.Item>
               <Form.Item label="Số phút" name="minutes" rules={required}>
-                <InputNumber min={1} max={480} style={{ width: '100%' }} />
+                <InputNumber min={1} max={MAX_LATE_MINUTES} style={{ width: '100%' }} />
               </Form.Item>
               <Form.Item
                 label="Ca"
@@ -574,13 +615,87 @@ export function RequestSheet({
             </>
           ) : null}
 
-          <Form.Item
-            label={type === 'overtime' ? 'Việc cần làm thêm' : 'Lý do'}
-            name="reason"
-            rules={required}
-          >
-            <Input.TextArea rows={3} maxLength={500} />
-          </Form.Item>
+          {stocking && stock ? (
+            <>
+              <p className={styles.muted}>
+                {type === 'nhap_kho'
+                  ? 'Hàng mới mua về, chưa mở: ghi theo đơn vị kho.'
+                  : 'Lấy hàng chưa mở ra quầy để dùng: kho giảm, quầy tăng theo đơn vị quầy.'}
+              </p>
+              <Form.List name="lines" initialValue={[{}]}>
+                {(fields, { add, remove }) => (
+                  <>
+                    {fields.map(({ key, name }) => {
+                      const line = stockLines?.[name];
+                      const item = stock.items.find(({ id }) => id === line?.itemId);
+                      const moved =
+                        type === 'lay_tu_kho' && item && typeof line?.quantity === 'number'
+                          ? `Quầy nhận ${formatDecimal(toCounter(line.quantity, item.perUnit ?? 1))} ${item.counterUnit ?? item.unit}`
+                          : undefined;
+                      return (
+                        <div key={key} className={styles.stockLine}>
+                          <Form.Item
+                            name={[name, 'itemId']}
+                            rules={required}
+                            label={`Nguyên liệu ${name + 1}`}
+                            className={styles.stockItem}
+                          >
+                            <Select
+                              showSearch
+                              optionFilterProp="label"
+                              placeholder="Chọn nguyên liệu"
+                              options={stock.items.map(({ id, name: label, unit, quantity }) => ({
+                                value: id,
+                                label: `${label} · kho ${formatDecimal(quantity)} ${unit}`,
+                              }))}
+                            />
+                          </Form.Item>
+                          <Form.Item
+                            name={[name, 'quantity']}
+                            rules={required}
+                            label="Số lượng"
+                            extra={moved}
+                            className={styles.stockQuantity}
+                          >
+                            <InputNumber
+                              min={0.01}
+                              max={MAX_QUANTITY}
+                              decimalSeparator=","
+                              inputMode="decimal"
+                              addonAfter={item?.unit}
+                              style={{ width: '100%' }}
+                            />
+                          </Form.Item>
+                          {fields.length > 1 ? (
+                            <Button
+                              aria-label={`Bỏ nguyên liệu ${name + 1}`}
+                              icon={<DeleteOutlined />}
+                              onClick={() => remove(name)}
+                              className={styles.stockRemove}
+                            />
+                          ) : null}
+                        </div>
+                      );
+                    })}
+                    <Button block type="dashed" icon={<PlusOutlined />} onClick={() => add({})}>
+                      Thêm nguyên liệu
+                    </Button>
+                  </>
+                )}
+              </Form.List>
+              <Form.Item label="Ghi chú (không bắt buộc)" name="note" style={{ marginTop: 16 }}>
+                <Input.TextArea rows={2} maxLength={200} placeholder="VD: Nhận hàng của nhà cung cấp A" />
+              </Form.Item>
+            </>
+          ) : (
+            <Form.Item
+              label={type === 'overtime' ? 'Việc cần làm thêm' : 'Lý do'}
+              name="reason"
+              rules={required}
+            >
+              <Input.TextArea rows={3} maxLength={500} />
+            </Form.Item>
+          )}
         </Form>
       )}
     </Drawer>

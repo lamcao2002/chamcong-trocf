@@ -1,4 +1,5 @@
-import { expect, test, type Browser } from '@playwright/test';
+import { expect, test, type Browser, type Page } from '@playwright/test';
+import { addDays } from '../lib/engine/time';
 import { adminApi, adminPage, newStaff, scheduleToday, staffPage, today } from './helpers';
 
 test('quản lý xếp ca, nhân viên chấm công, Bảng công có ngày công', async ({ browser }) => {
@@ -50,6 +51,26 @@ test('chưa cho phép vị trí: nút chấm vẫn bấm được, bấm thì h�
   await phone.getByRole('button', { name: 'Đã hiểu' }).click();
   await expect(phone.getByText(/Đã vào ca lúc/)).toHaveCount(0);
   await expect(phone.getByRole('button', { name: 'VÀO CA' })).toBeEnabled();
+});
+
+test('ngày có lịch: app tự lấy ca trong lịch, chỉ mở danh sách khi bấm Làm ca khác', async ({ browser }) => {
+  const api = await adminApi();
+  const staff = await newStaff(api);
+  await scheduleToday(api, staff);
+
+  const phone = await staffPage(browser, staff);
+  await phone.goto('/m');
+  await expect(phone.getByText(`Vào Ca ${staff.tag}`)).toBeVisible();
+  await expect(phone.getByRole('group', { name: 'Chọn ca' })).toHaveCount(0);
+
+  await phone.getByRole('button', { name: 'Làm ca khác' }).click();
+  await expect(phone.getByRole('group', { name: 'Chọn ca' })).toBeVisible();
+  await phone.getByRole('button', { name: 'Theo lịch' }).click();
+  await expect(phone.getByRole('group', { name: 'Chọn ca' })).toHaveCount(0);
+
+  await phone.getByRole('button', { name: 'VÀO CA' }).click();
+  await expect(phone.getByText(/Đã vào ca lúc/)).toBeVisible();
+  await expect(phone.getByText(`Ca ${staff.tag}`, { exact: true })).toBeVisible();
 });
 
 test('duyệt hết một việc trong Hộp việc', async ({ browser }) => {
@@ -355,6 +376,94 @@ test('nhân viên gửi đơn Muộn/sớm, quản lý thấy đúng nội dung 
   await expect(admin.getByText('Xin đi trễ 15 phút · Cả ngày').first()).toBeVisible();
 });
 
+/** Ô ngày trên lịch tháng ở Lịch & công; ngày thuộc kỳ trước thì lùi một kỳ. */
+async function openDay(phone: Page, date: string) {
+  await phone.goto('/m#/lich');
+  await expect(phone.getByLabel('Chú thích màu')).toBeVisible();
+  const label = `Ngày ${date.slice(8)}/${date.slice(5, 7)}/${date.slice(0, 4)}`;
+  if (!(await phone.getByRole('button', { name: label }).isVisible())) {
+    await phone.getByRole('button', { name: 'Kỳ trước' }).click();
+  }
+  await phone.getByRole('button', { name: label }).click();
+}
+
+test('thẻ ca: đi muộn thì mở sẵn đơn Muộn/sớm, gửi xong ca Chờ quản lý', async ({ browser }) => {
+  const api = await adminApi();
+  const staff = await newStaff(api);
+  // Ca của helper không tính muộn; bật lại để vào ca lúc này là muộn
+  const updated = await api.patch(`/api/v1/shifts/${staff.shiftId}`, {
+    data: {
+      code: `E${staff.tag}`.slice(0, 12),
+      name: `Ca ${staff.tag}`,
+      startTime: '00:00',
+      endTime: '23:59',
+      breakStart: null,
+      breakEnd: null,
+      calc: 'block',
+      stdHours: 8,
+      minFull: 60,
+      minHalf: 30,
+      graceMin: 0,
+      minOt: 30,
+      isPart: false,
+      noLateCheck: false,
+    },
+  });
+  expect(updated.ok()).toBe(true);
+  await scheduleToday(api, staff);
+
+  const phone = await staffPage(browser, staff);
+  await phone.goto('/m');
+  await phone.getByRole('button', { name: 'VÀO CA' }).click();
+  await expect(phone.getByText(/Đã vào ca lúc/)).toBeVisible();
+
+  await openDay(phone, today());
+  const day = phone.locator('.ant-drawer-open');
+  await expect(day.getByText('Muộn/về sớm')).toBeVisible();
+  await expect(day.getByText(/⚠ Muộn \d+ phút/)).toBeVisible();
+  await day.getByRole('button', { name: 'Gửi đơn muộn/sớm' }).click();
+
+  const sheet = phone.getByRole('dialog');
+  await expect(sheet.getByRole('button', { name: 'Muộn / sớm' })).toHaveAttribute('aria-pressed', 'true');
+  await expect(sheet.getByLabel('Ngày')).toHaveValue(today());
+  await expect(sheet.getByLabel('Số phút')).not.toHaveValue('');
+  await sheet.getByLabel('Lý do').fill('Xe hỏng giữa đường');
+  await sheet.getByRole('button', { name: 'Gửi đơn' }).click();
+  await expect(phone.getByText('Đã gửi đơn')).toBeVisible();
+
+  await openDay(phone, today());
+  await expect(phone.locator('.ant-drawer-open').getByText('Chờ quản lý', { exact: true })).toBeVisible();
+  await expect(phone.getByText(/Xin đi trễ/)).toBeVisible();
+});
+
+test('thẻ ca: vắng hôm qua thì giải trình, quản lý thấy nhãn Có giải trình', async ({ browser }) => {
+  const api = await adminApi();
+  const staff = await newStaff(api);
+  const yesterday = addDays(today(), -1);
+  await api.put('/api/v1/schedule', {
+    data: { cells: [{ employeeId: staff.id, date: yesterday, shiftIds: [staff.shiftId], isOff: false }] },
+  });
+
+  const phone = await staffPage(browser, staff);
+  await openDay(phone, yesterday);
+  const day = phone.locator('.ant-drawer-open');
+  await expect(day.getByText('Cần xử lý')).toBeVisible();
+  await expect(day.getByText('⚠ Vắng, không có lần chấm nào')).toBeVisible();
+  await expect(day.getByRole('textbox', { name: 'Lý do giải trình' })).toHaveCount(0);
+  await day.getByRole('button', { name: 'Giải trình' }).click();
+  await day.getByRole('textbox', { name: 'Lý do giải trình' }).fill('Ốm đột xuất, đã nhắn quản lý');
+  await day.getByRole('button', { name: 'Gửi giải trình' }).click();
+  await expect(phone.getByText('Đã gửi giải trình')).toBeVisible();
+  await expect(day.getByText('Chờ quản lý', { exact: true })).toBeVisible();
+  await expect(day.getByText(/Đã giải trình ·/)).toBeVisible();
+  await expect(day.getByRole('button', { name: 'Sửa giải trình' })).toBeVisible();
+
+  const admin = await adminPage(browser);
+  await admin.goto('/app');
+  const row = admin.getByRole('button', { name: new RegExp(staff.name) }).first();
+  await expect(row.getByText('Có giải trình')).toBeVisible();
+});
+
 test('gắn thiết bị: máy khác bị chặn, Nhân sự mở khoá thì máy mới chấm được', async ({ browser }) => {
   const api = await adminApi();
   await api.patch('/api/v1/company', { data: { deviceBinding: true } });
@@ -581,9 +690,76 @@ test('quản lý thêm món vào danh mục, tạo phiếu cho Phục vụ; nhâ
   await admin.getByRole('button', { name: new RegExp(staff.name) }).click();
   await expect(admin.getByRole('cell', { name: /Vỡ 2 ly khi rửa/ })).toBeVisible();
   await admin.getByRole('button', { name: 'Duyệt, cập nhật số' }).click();
-  await expect(admin.getByText('Đã duyệt, số hiện có đã cập nhật')).toBeVisible();
+  await expect(admin.getByText('Đã duyệt, số đã cập nhật')).toBeVisible();
   await admin.goto('/app/kiem-ke?tab=danh-muc');
   await expect(admin.getByRole('button', { name: `Sửa ${item}` })).toContainText('10');
+});
+
+test('pha chế lấy từ kho, quản lý duyệt; kiểm quầy ra Đã dùng; quản lý xem Lịch sử', async ({ browser }) => {
+  const api = await adminApi();
+  const staff = await newStaff(api, { position: 'Pha chế' });
+  await scheduleToday(api, staff);
+  const milk = `Sữa ${staff.tag}`;
+  const sheetName = `Quầy ${staff.tag}`;
+  const item = await api.post('/api/v1/inventory/items', {
+    data: {
+      kind: 'nguyen_lieu',
+      name: milk,
+      unit: 'hộp',
+      quantity: 5,
+      counterUnit: 'ml',
+      perUnit: 1000,
+      counterQuantity: 300,
+      note: null,
+    },
+  });
+  const itemId = (await item.json()).item.id as string;
+  const positions = (await (await api.get('/api/v1/positions')).json()).positions;
+  const barista = positions.find(({ name }: { name: string }) => name === 'Pha chế').id as string;
+  await api.post('/api/v1/inventory/sheets', {
+    data: { name: sheetName, positionIds: [barista], itemIds: [itemId] },
+  });
+
+  const phone = await staffPage(browser, staff);
+  await phone.goto('/m');
+  await phone.getByRole('button', { name: 'VÀO CA' }).click();
+  await expect(phone.getByText(/Đã vào ca lúc/)).toBeVisible();
+  await phone.getByRole('button', { name: 'Tạo đơn' }).click();
+  const sheet = phone.getByRole('dialog');
+  await sheet.getByRole('button', { name: 'Lấy từ kho' }).click();
+  await sheet.getByLabel('Nguyên liệu 1').click();
+  await phone.locator('.ant-select-item-option', { hasText: milk }).click();
+  await sheet.getByLabel('Số lượng').fill('1');
+  await expect(sheet.getByText('Quầy nhận 1000 ml')).toBeVisible();
+  await sheet.getByRole('button', { name: 'Gửi đơn' }).click();
+  await expect(phone.getByText('Đã gửi đơn kho, chờ quản lý duyệt')).toBeVisible();
+
+  const admin = await adminPage(browser);
+  await admin.goto('/app/kiem-ke?tab=don-kho');
+  await admin.getByRole('button', { name: new RegExp(`Lấy từ kho của ${staff.name}`) }).click();
+  await admin.getByRole('button', { name: 'Duyệt, cập nhật số' }).click();
+  await expect(admin.getByText('Đã duyệt, số kho, quầy đã cập nhật')).toBeVisible();
+
+  // Sổ sách quầy 300 + 1000 ml, đếm còn 500 thì đã dùng 800
+  await phone.reload();
+  await phone
+    .getByRole('region', { name: 'Kiểm kê' })
+    .getByRole('button', { name: new RegExp(`${sheetName} · Kiểm quầy`) })
+    .click();
+  await expect(phone.getByText('Sổ sách 1300 ml')).toBeVisible();
+  await phone.getByLabel(`Số đếm ${milk}`).fill('500');
+  await expect(phone.getByText('Đã dùng 800 ml')).toBeVisible();
+  await phone.getByRole('button', { name: /Gửi kiểm kê$/ }).click();
+  await expect(phone.getByText('Đã gửi kiểm kê')).toBeVisible();
+
+  await admin.goto('/app/kiem-ke?tab=lich-su');
+  const history = admin.getByRole('list', { name: 'Lịch sử biến động' });
+  await expect(
+    history
+      .getByRole('listitem')
+      .filter({ hasText: milk })
+      .getByText('Kho -1 hộp → 4 · Quầy +1000 ml → 1300'),
+  ).toBeVisible();
 });
 
 test('Quản trị viên thêm quy định rồi phạt kèm bằng chứng; nhân viên thấy sẹo ở tab Tôi; huỷ thì gạch ngang', async ({

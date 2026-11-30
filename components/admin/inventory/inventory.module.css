@@ -54,6 +54,13 @@
   gap: 4px;
 }
 
+.stockQty {
+  display: grid;
+  justify-items: end;
+  gap: 2px;
+  white-space: nowrap;
+}
+
 .qty {
   flex: none;
   font-variant-numeric: tabular-nums;
@@ -173,4 +180,16 @@
   gap: 8px;
   padding: 6px 0;
   border-bottom: 1px solid var(--border);
+}
+
+.moveRow {
+  padding: 12px 4px;
+  border-top: 1px solid var(--border);
+}
+
+.requestLines {
+  display: grid;
+  gap: 6px;
+  margin: 0;
+  padding-left: 18px;
 }

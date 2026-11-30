@@ -49,3 +49,33 @@ export function daySymbol(records: readonly SymbolInput[]): DaySymbol {
 }
 
 export const SYMBOL_LEGEND = SYMBOLS.filter(({ key }) => key !== 'trong');
+
+type DayGroup = {
+  key: string;
+  title: string;
+  symbols: readonly DaySymbolKey[];
+  /** Chỉ hiện ở chú thích khi có ngày. */
+  optional: boolean;
+};
+
+/** Nhóm màu của lịch tháng ở app nhân viên. */
+export const DAY_GROUPS: readonly DayGroup[] = [
+  { key: 'du', title: 'Đủ công', symbols: ['du', 'ot_duyet'], optional: false },
+  {
+    key: 'chu_y',
+    title: 'Muộn, thiếu công, sai ca',
+    symbols: ['muon', 'nua', 'ca', 'ot_cho'],
+    optional: false,
+  },
+  { key: 'xu_ly', title: 'Vắng, quên chấm, ngoài vùng', symbols: ['vang', 'thieu', 'vung'], optional: false },
+  { key: 'phep', title: 'Nghỉ phép', symbols: ['phep'], optional: true },
+  { key: 'le', title: 'Nghỉ lễ', symbols: ['le'], optional: true },
+];
+
+/** Số ngày của từng nhóm màu, theo ký hiệu của mỗi ngày. */
+export function countDayGroups(symbols: readonly DaySymbolKey[]) {
+  return DAY_GROUPS.map((group) => ({
+    ...group,
+    days: symbols.filter((symbol) => group.symbols.includes(symbol)).length,
+  }));
+}
