@@ -9,6 +9,7 @@ import { nearestZone, type GeoSample } from '@/lib/domain/geo';
 import { nearestShift } from '@/lib/domain/shift';
 import { formatClock } from '@/lib/format';
 import type { AppHome, PunchResult } from '@/lib/services/attendance';
+import { CashCard } from './CashCard';
 import { InventoryCard } from './InventoryCard';
 import { locateOnce, useGeoWatch, type GeoState } from './useGeoWatch';
 import styles from './EmployeeScreen.module.css';
@@ -253,6 +254,7 @@ export function PunchScreen({ home, brandColor, reloadKey }: PunchScreenProps) {
       ) : null}
 
       {/* Trong ca mới kiểm kê được; vào ca mới thì tải lại theo ca đó */}
+      {action === 'out' ? <CashCard brandColor={brandColor} reloadKey={reloadKey} /> : null}
       {action === 'out' ? (
         <InventoryCard
           key={home.timeline.at(-1)?.id ?? 'none'}

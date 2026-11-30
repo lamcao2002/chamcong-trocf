@@ -8,6 +8,7 @@ export type AdminNavKey =
   | 'requests'
   | 'inventory'
   | 'penalties'
+  | 'cash'
   | 'staff'
   | 'positions'
   | 'locations'
@@ -30,6 +31,7 @@ export const ADMIN_NAV: readonly AdminNavItem[] = [
   { key: 'requests', label: 'Đơn từ', href: '/app/don-tu', group: 'main', roles: MANAGERS },
   { key: 'inventory', label: 'Kiểm kê', href: '/app/kiem-ke', group: 'main', roles: MANAGERS },
   { key: 'penalties', label: 'Phạt', href: '/app/phat', group: 'main', roles: MANAGERS },
+  { key: 'cash', label: 'Sổ chốt ca', href: '/app/so-chot-ca', group: 'main', roles: ADMIN_ONLY },
   { key: 'staff', label: 'Nhân sự', href: '/app/nhan-su', group: 'setup', roles: HR_UP },
   { key: 'positions', label: 'Vị trí & ca', href: '/app/vi-tri', group: 'setup', roles: HR_UP },
   { key: 'locations', label: 'Địa điểm', href: '/app/dia-diem', group: 'setup', roles: ADMIN_ONLY },

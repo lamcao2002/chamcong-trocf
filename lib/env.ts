@@ -23,6 +23,12 @@ export const serverEnvSchema = z.object({
   CRON_SECRET: z.string().min(16).optional(),
   /** Chỉ cho test chạy ở giờ bất kỳ: '1' là đợt đăng ký ca luôn mở. Bị bỏ qua ngoài APP_ENV=local. */
   REGISTRATION_ALWAYS_OPEN: z.enum(['0', '1']).optional(),
+  /** Supabase Storage lưu ảnh; đặt cả hai thì dùng, bỏ trống thì máy local lưu vào STORAGE_DIR. */
+  SUPABASE_URL: z.string().trim().url('Phải là URL của project Supabase').optional(),
+  /** Khoá service role (hoặc secret key): chỉ ở server, không bao giờ gửi về trình duyệt. */
+  SUPABASE_SERVICE_ROLE_KEY: z.string().trim().min(20).optional(),
+  /** Thư mục lưu ảnh khi chạy local không có Supabase; mặc định `.storage` trong thư mục dự án. */
+  STORAGE_DIR: z.string().trim().optional(),
 });
 
 export type ServerEnv = z.infer<typeof serverEnvSchema>;
