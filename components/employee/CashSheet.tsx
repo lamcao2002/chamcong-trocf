@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Button, Drawer, Grid, Image, Input, InputNumber, Tag } from 'antd';
+import { App, Button, Drawer, Grid, Image, Input, InputNumber, Tag } from 'antd';
 import { CameraOutlined, CloseOutlined, DeleteOutlined, PlusOutlined, SendOutlined } from '@ant-design/icons';
 import { PhotoList } from '@/components/common/PhotoList';
 import { useConfirmDiscard } from '@/components/common/useConfirmDiscard';
@@ -21,6 +21,7 @@ import {
   remainingCash,
   type NoteCounts,
 } from '@/lib/domain/cash';
+import { REQUEST_EDIT_MINUTES } from '@/lib/domain/request-window';
 import { formatClock, formatDate, formatMoney, formatNumber } from '@/lib/format';
 import type { CashClosingView } from '@/lib/services/cash';
 import { themeCssVars, tokens } from '@/lib/theme/tokens';
@@ -40,8 +41,30 @@ export function DiffTag({ diff }: { diff: number | null }) {
   return <Tag color="error">{diff < 0 ? `Thiếu ${formatMoney(-diff)}` : `Dư ${formatMoney(diff)}`}</Tag>;
 }
 
+/** Đầu ca so với tiền ca trước để lại: khớp xanh, lệch đỏ, ca trước chưa chốt thì chưa đối chiếu. */
+export function OpeningCheckLine({ closing }: { closing: CashClosingView }) {
+  const from = closing.previous
+    ? ` ${closing.previous.shiftName} ${formatDate(closing.previous.date).slice(0, 5)}`
+    : ' ca trước';
+  switch (closing.openingCheck) {
+    case 'match':
+      return <p className={styles.checkOk}>Khớp với{from}</p>;
+    case 'mismatch':
+      return (
+        <p className={styles.checkOff}>
+          Lệch giao ca: {closing.openingDiff! < 0 ? 'thiếu' : 'dư'}{' '}
+          {formatMoney(Math.abs(closing.openingDiff!))} so với{from}
+        </p>
+      );
+    case 'pending':
+      return <p className={styles.invHint}>Chưa đối chiếu:{from} chưa chốt két</p>;
+    default:
+      return <p className={styles.invHint}>Sổ đầu tiên, không có ca trước để đối chiếu</p>;
+  }
+}
+
 /** Ô nhập tiền: hiện dấu chấm phân cách nghìn, lưu số đồng. */
-function MoneyInput({
+export function MoneyInput({
   value,
   onChange,
   label,
@@ -110,6 +133,7 @@ type CashSheetProps = {
 /** Sheet chốt két cuối ca, như sổ giấy: doanh thu, chi, số tờ từng mệnh giá, phong bì, ảnh phiếu POS. */
 export function CashSheet({ closing, mode, brandColor, onClose, onChanged }: CashSheetProps) {
   const toast = useToast();
+  const { modal } = App.useApp();
   const confirm = useConfirmDiscard();
   const desktop = Grid.useBreakpoint().lg ?? false;
   const [draft, setDraft] = useState<Draft | null>(null);
@@ -243,6 +267,35 @@ export function CashSheet({ closing, mode, brandColor, onClose, onChanged }: Cas
       return;
     }
 
+    // Hỏi lại trước khi gửi để tránh bấm nhầm: sau hạn sửa thì sổ khoá
+    const sure = await new Promise<boolean>((resolve) =>
+      modal.confirm({
+        title: closing.closedAt ? 'Lưu sổ chốt ca?' : 'Chốt két?',
+        content: (
+          <dl className={styles.cashLines}>
+            <dt>Tổng thực (đếm được)</dt>
+            <dd>
+              <strong>{formatMoney(totals.counted)}</strong>
+            </dd>
+            <dt>Lệch</dt>
+            <dd>
+              <DiffTag diff={totals.diff} />
+            </dd>
+            <dt>Phong bì</dt>
+            <dd>{formatMoney(envelope)}</dd>
+            <dt>Để lại két cho ca sau</dt>
+            <dd>{formatMoney(remainingCash(totals.counted, envelope))}</dd>
+            <dd className={styles.confirmNote}>Sau {REQUEST_EDIT_MINUTES} phút không tự sửa được nữa.</dd>
+          </dl>
+        ),
+        okText: closing.closedAt ? 'Lưu sổ' : 'Chốt két',
+        cancelText: 'Xem lại',
+        onOk: () => resolve(true),
+        onCancel: () => resolve(false),
+      }),
+    );
+    if (!sure) return;
+
     setSaving(true);
     const photoIds = await sendPhotos();
     if (!photoIds) {
@@ -338,10 +391,13 @@ export function CashSheet({ closing, mode, brandColor, onClose, onChanged }: Cas
       ) : null}
 
       <dl className={styles.cashLines}>
-        <dt>Đầu ca</dt>
+        <dt>Đầu ca (đếm được)</dt>
         <dd>{formatMoney(closing.opening)}</dd>
       </dl>
-      {closing.openingNote ? <p className={styles.invHint}>Lệch giao ca: {closing.openingNote}</p> : null}
+      <OpeningCheckLine closing={closing} />
+      {closing.openingNote ? (
+        <p className={styles.invHint}>Lý do lệch giao ca: {closing.openingNote}</p>
+      ) : null}
 
       <label className={styles.fieldLabel}>Doanh thu tiền mặt</label>
       <MoneyInput

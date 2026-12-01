@@ -53,24 +53,29 @@ test('chưa cho phép vị trí: nút chấm vẫn bấm được, bấm thì h�
   await expect(phone.getByRole('button', { name: 'VÀO CA' })).toBeEnabled();
 });
 
-test('ngày có lịch: app tự lấy ca trong lịch, chỉ mở danh sách khi bấm Làm ca khác', async ({ browser }) => {
+test('ngày có lịch: app tự lấy ca trong lịch, chỉ mở danh sách khi bấm Đổi ca', async ({ browser }) => {
   const api = await adminApi();
   const staff = await newStaff(api);
   await scheduleToday(api, staff);
 
   const phone = await staffPage(browser, staff);
   await phone.goto('/m');
-  await expect(phone.getByText(`Vào Ca ${staff.tag}`)).toBeVisible();
+  await expect(phone.getByText(`Ca ${staff.tag}`, { exact: true })).toBeVisible();
+  await expect(phone.getByText('Theo lịch', { exact: true })).toBeVisible();
   await expect(phone.getByRole('group', { name: 'Chọn ca' })).toHaveCount(0);
 
-  await phone.getByRole('button', { name: 'Làm ca khác' }).click();
+  await phone.getByRole('button', { name: 'Đổi ca' }).click();
   await expect(phone.getByRole('group', { name: 'Chọn ca' })).toBeVisible();
-  await phone.getByRole('button', { name: 'Theo lịch' }).click();
+  await expect(
+    phone.getByRole('button', { name: new RegExp(`Ca ${staff.tag}`), pressed: true }),
+  ).toBeVisible();
+  await phone.getByRole('button', { name: 'Về ca theo lịch' }).click();
   await expect(phone.getByRole('group', { name: 'Chọn ca' })).toHaveCount(0);
 
   await phone.getByRole('button', { name: 'VÀO CA' }).click();
   await expect(phone.getByText(/Đã vào ca lúc/)).toBeVisible();
-  await expect(phone.getByText(`Ca ${staff.tag}`, { exact: true })).toBeVisible();
+  // Dòng thời gian ghi ca vừa vào
+  await expect(phone.getByRole('listitem').getByText(`Ca ${staff.tag}`, { exact: true })).toBeVisible();
 });
 
 test('duyệt hết một việc trong Hộp việc', async ({ browser }) => {
@@ -774,12 +779,19 @@ test('pha chế nhận két, chốt két kèm phong bì và ảnh POS; Quản tr
   await phone.getByRole('button', { name: 'VÀO CA' }).click();
   await expect(phone.getByText(/Đã vào ca lúc/)).toBeVisible();
   const card = phone.getByRole('region', { name: 'Két tiền' });
-  await expect(card.getByText('Chưa nhận két')).toBeVisible();
-  // Chưa có sổ trước thì nhập đầu ca; có thì nhận đúng số sổ trước để lại
-  const opening = card.getByLabel('Đầu ca đếm được');
-  if (await opening.isVisible()) await opening.fill('300000');
-  await card.getByRole('button', { name: /^Nhận két/ }).click();
-  await expect(card.getByText('Đã nhận két')).toBeVisible();
+  await expect(card.getByRole('list', { name: 'Tiến trình: Chưa nhận két' })).toBeVisible();
+  // Đếm mù: thẻ không hiện số ca trước để lại; test lấy số đó từ sổ gần nhất bên quản trị
+  type Book = { receivedAt: string; remaining: number | null };
+  const { closings } = (await (await api.get('/api/v1/cash-closings')).json()).cash as { closings: Book[] };
+  const last = [...closings].sort((a, b) => b.receivedAt.localeCompare(a.receivedAt))[0];
+  const handover = last?.remaining ?? 300_000;
+  await card.getByLabel('Tổng tiền đếm được').fill(String(handover));
+  await card.getByRole('button', { name: 'Nhận két' }).click();
+  // Hỏi lại trước khi nhận để tránh bấm nhầm
+  const confirmBox = phone.locator('.ant-modal-confirm');
+  await expect(confirmBox.locator('.ant-modal-confirm-title')).toHaveText(/Nhận két với/);
+  await confirmBox.getByRole('button', { name: 'Nhận két' }).click();
+  await expect(card.getByRole('list', { name: 'Tiến trình: Nhận két' })).toBeVisible();
 
   await card.getByRole('button', { name: 'Chốt két' }).click();
   const sheet = phone.getByRole('dialog');
@@ -803,8 +815,10 @@ test('pha chế nhận két, chốt két kèm phong bì và ảnh POS; Quản tr
   // Đếm 500.000đ khác sổ sách: phải ghi lý do
   await sheet.getByLabel('Ghi chú sổ chốt ca').fill('Thử chốt két');
   await sheet.getByRole('button', { name: /Chốt két$/ }).click();
+  await expect(confirmBox.locator('.ant-modal-confirm-title')).toHaveText('Chốt két?');
+  await confirmBox.getByRole('button', { name: 'Chốt két' }).click();
   await expect(phone.getByText('Đã chốt két')).toBeVisible();
-  await expect(card.getByText('Chờ xác nhận')).toBeVisible();
+  await expect(card.getByText(/Chờ Quản trị viên xác nhận/)).toBeVisible();
 
   const admin = await adminPage(browser);
   await admin.goto('/app/so-chot-ca');

@@ -49,6 +49,7 @@ const TABLES = [
   'adjustments',
   'penalties',
   'penalty_dismissals',
+  'cash_receive_attempts',
   'payslips',
   'schedule_cells',
   'schedule_drafts',

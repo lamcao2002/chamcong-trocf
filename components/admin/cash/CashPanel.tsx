@@ -2,7 +2,7 @@
 
 import { useState, useTransition } from 'react';
 import { useRouter } from 'next/navigation';
-import { Button, Card, Drawer, Empty, Flex, Grid, Input, Tabs, Tag, Typography } from 'antd';
+import { Button, Card, Drawer, Empty, Flex, Grid, Input, InputNumber, Tabs, Tag, Typography } from 'antd';
 import { CheckOutlined, RollbackOutlined } from '@ant-design/icons';
 import { PhotoList } from '@/components/common/PhotoList';
 import { useToast } from '@/components/common/useToast';
@@ -31,6 +31,22 @@ function DiffTag({ diff }: { diff: number | null }) {
   return diff === 0 ? <Tag color="success">Khớp</Tag> : <Tag color="error">Lệch {signedMoney(diff)}</Tag>;
 }
 
+/** Nhãn trạng thái: sổ khớp tự xác nhận, sổ nhận két từ hôm trước mà chưa chốt là bỏ dở. */
+function statusOf(row: CashClosingView) {
+  if (row.autoConfirmed) return { label: 'Tự xác nhận', color: 'success' };
+  if (row.status === 'received' && row.date < vietnamToday())
+    return { label: 'Bỏ dở, chưa chốt', color: 'error' };
+  return STATUS[row.status];
+}
+
+/** Đối chiếu giao ca: lệch đỏ, ca trước chưa chốt thì chưa so được. */
+function HandoverTag({ row }: { row: CashClosingView }) {
+  if (row.openingCheck === 'mismatch')
+    return <Tag color="error">Lệch giao ca {signedMoney(row.openingDiff!)}</Tag>;
+  if (row.openingCheck === 'pending') return <Tag color="warning">Chưa đối chiếu giao ca</Tag>;
+  return null;
+}
+
 type Tab = 'closings' | 'envelopes';
 
 type CashPanelProps = { cash: CashListView; initialTab: Tab };
@@ -44,6 +60,8 @@ export function CashPanel({ cash, initialTab }: CashPanelProps) {
   const [openId, setOpenId] = useState<string | null>(null);
   const [note, setNote] = useState('');
   const [posting, setPosting] = useState(false);
+  /** Sửa đầu ca nhân viên nhập nhầm: số mới và lý do. */
+  const [fix, setFix] = useState<{ opening: number | null; note: string } | null>(null);
   const [refreshing, startRefresh] = useTransition();
   const { closings, envelopes } = cash;
   const open = closings.find(({ id }) => id === openId) ?? null;
@@ -79,6 +97,27 @@ export function CashPanel({ cash, initialTab }: CashPanelProps) {
     toast.success(decision === 'confirm' ? 'Đã xác nhận sổ' : 'Đã yêu cầu sửa, báo cho người chốt');
     setOpenId(null);
     setNote('');
+    refresh();
+  };
+
+  const saveOpening = async () => {
+    if (!open || !fix) return;
+    if (fix.opening === null || !fix.note.trim()) {
+      toast.error('Nhập đầu ca đúng và lý do sửa');
+      return;
+    }
+    setPosting(true);
+    const result = await apiRequest(`/api/v1/cash-closings/${open.id}/opening`, 'PATCH', {
+      opening: fix.opening,
+      note: fix.note.trim(),
+    });
+    setPosting(false);
+    if (!result.ok) {
+      toast.error(result.error);
+      return;
+    }
+    toast.success('Đã sửa đầu ca');
+    setFix(null);
     refresh();
   };
 
@@ -139,7 +178,7 @@ export function CashPanel({ cash, initialTab }: CashPanelProps) {
               <button
                 type="button"
                 className={styles.row}
-                aria-label={`Sổ ${row.shiftName} ${formatDate(row.date)}, ${STATUS[row.status].label}`}
+                aria-label={`Sổ ${row.shiftName} ${formatDate(row.date)}, ${statusOf(row).label}`}
                 onClick={() => setOpenId(row.id)}
               >
                 <span className={styles.rowMain}>
@@ -160,9 +199,9 @@ export function CashPanel({ cash, initialTab }: CashPanelProps) {
                   ) : null}
                 </span>
                 <span className={styles.rowSide}>
-                  <Tag color={STATUS[row.status].color}>{STATUS[row.status].label}</Tag>
+                  <Tag color={statusOf(row).color}>{statusOf(row).label}</Tag>
                   <DiffTag diff={row.diff} />
-                  {row.openingDiff ? <Tag color="warning">Lệch giao ca</Tag> : null}
+                  <HandoverTag row={row} />
                 </span>
               </button>
             </li>
@@ -255,6 +294,7 @@ export function CashPanel({ cash, initialTab }: CashPanelProps) {
         onClose={() => {
           setOpenId(null);
           setNote('');
+          setFix(null);
         }}
         footer={
           open?.status === 'submitted' ? (
@@ -286,8 +326,7 @@ export function CashPanel({ cash, initialTab }: CashPanelProps) {
             <dl className={styles.detail}>
               <dt>Trạng thái</dt>
               <dd>
-                <Tag color={STATUS[open.status].color}>{STATUS[open.status].label}</Tag>{' '}
-                <DiffTag diff={open.diff} />
+                <Tag color={statusOf(open).color}>{statusOf(open).label}</Tag> <DiffTag diff={open.diff} />
               </dd>
               <dt>Nhận két</dt>
               <dd>
@@ -295,11 +334,60 @@ export function CashPanel({ cash, initialTab }: CashPanelProps) {
               </dd>
               <dt>Đầu ca</dt>
               <dd>
-                {formatMoney(open.opening)}
-                {open.openingDiff ? (
+                {formatMoney(open.opening)}{' '}
+                {fix ? null : (
+                  <Button
+                    size="small"
+                    type="link"
+                    onClick={() => setFix({ opening: open.opening, note: '' })}
+                  >
+                    Sửa đầu ca
+                  </Button>
+                )}
+                {open.openingCheck === 'mismatch' ? (
                   <div className={styles.diffOff}>
-                    Sổ trước để lại {formatMoney(open.openingExpected!)}, lệch giao ca{' '}
-                    {signedMoney(open.openingDiff)}: {open.openingNote}
+                    {open.previous
+                      ? `${open.previous.shiftName} ${formatDate(open.previous.date).slice(0, 5)}`
+                      : 'Sổ trước'}{' '}
+                    để lại {formatMoney(open.openingExpected!)}, lệch giao ca {signedMoney(open.openingDiff!)}
+                  </div>
+                ) : open.openingCheck === 'match' ? (
+                  <div className={styles.muted}>Khớp với tiền ca trước để lại</div>
+                ) : open.openingCheck === 'pending' ? (
+                  <div className={styles.muted}>Chưa đối chiếu: ca trước chưa chốt két</div>
+                ) : null}
+                {open.openingNote ? <div className={styles.muted}>Lý do: {open.openingNote}</div> : null}
+                {fix ? (
+                  <div className={styles.openingFix}>
+                    <InputNumber<number>
+                      min={0}
+                      precision={0}
+                      aria-label="Đầu ca đúng"
+                      value={fix.opening}
+                      formatter={(value) =>
+                        value === undefined || String(value) === '' ? '' : formatNumber(Number(value))
+                      }
+                      parser={(text) => Number((text ?? '').replace(/\D/g, ''))}
+                      addonAfter="đ"
+                      onChange={(value) =>
+                        setFix({ ...fix, opening: typeof value === 'number' ? value : null })
+                      }
+                      style={{ width: '100%' }}
+                    />
+                    <Input.TextArea
+                      rows={2}
+                      maxLength={300}
+                      aria-label="Lý do sửa đầu ca"
+                      placeholder="Lý do sửa (bắt buộc)"
+                      value={fix.note}
+                      onChange={(event) => setFix({ ...fix, note: event.target.value })}
+                    />
+                    <Flex gap={8}>
+                      <Button onClick={() => setFix(null)}>Thôi</Button>
+                      <Button type="primary" loading={posting} onClick={() => void saveOpening()}>
+                        Lưu đầu ca
+                      </Button>
+                    </Flex>
                   </div>
                 ) : null}
               </dd>

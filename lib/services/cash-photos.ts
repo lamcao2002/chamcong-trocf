@@ -117,6 +117,16 @@ async function purge(rows: readonly { id: string; path: string }[]) {
     );
 }
 
+/** Sổ bị huỷ thì dòng ảnh đã xoá theo sổ (cascade); xoá nốt file. Lỗi chỉ ghi log. */
+export async function removePhotoFiles(paths: readonly string[]) {
+  if (paths.length === 0) return;
+  try {
+    await fileStore(CASH_PHOTO_BUCKET).remove([...paths]);
+  } catch (error) {
+    console.error('Xoá ảnh của sổ huỷ lỗi:', error instanceof Error ? error.message : error);
+  }
+}
+
 /**
  * Sau khi chốt hoặc sửa sổ: xoá ảnh sổ không chọn (gửi trước lúc chốt đó). Lỗi chỉ ghi log, cron dọn lại
  * ảnh chưa gắn sau một ngày.

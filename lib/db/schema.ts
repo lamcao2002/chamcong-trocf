@@ -881,6 +881,13 @@ export const cashClosings = pgTable(
     opening: money('opening').notNull(),
     /** Lý do khi đầu ca đếm được khác đầu ca theo sổ trước (lệch giao ca). */
     openingNote: text('opening_note'),
+    /**
+     * Sổ ca trước dùng để đối chiếu lúc nhận két (đếm mù). Lệch giao ca tính lại từ sổ này mỗi lần đọc,
+     * nên ca trước chốt muộn hay sửa số thì lệch tự hiện. NULL là sổ đầu tiên hoặc sổ trước khi có cột này.
+     */
+    previousClosingId: uuid('previous_closing_id').references((): AnyPgColumn => cashClosings.id, {
+      onDelete: 'set null',
+    }),
     closerId: uuid('closer_id').references(() => employees.id),
     closedAt: timestamptz('closed_at'),
     cashRevenue: money('cash_revenue'),
@@ -907,6 +914,26 @@ export const cashClosings = pgTable(
     index('cash_closings_company_closed_idx').on(t.companyId, t.closedAt),
     check('cash_closings_envelope_range', sql`${t.envelope} >= 0`),
   ],
+).enableRLS();
+
+/**
+ * Lần nhận két đếm không khớp sổ ca trước, theo người và ca. Đếm ở server để tải lại trang không được
+ * thêm lượt; đủ lượt thì hiện số lệch và chỉ nhận két được với số đếm lần cuối.
+ */
+export const cashReceiveAttempts = pgTable(
+  'cash_receive_attempts',
+  {
+    id: id(),
+    companyId: companyId(),
+    employeeId: uuid('employee_id')
+      .notNull()
+      .references(() => employees.id, { onDelete: 'cascade' }),
+    date: date('date').notNull(),
+    shiftId: uuid('shift_id').references(() => shifts.id, { onDelete: 'set null' }),
+    amount: money('amount').notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [index('cash_receive_attempts_employee_date_idx').on(t.employeeId, t.date)],
 ).enableRLS();
 
 /** Số tờ từng mệnh giá của một sổ. Lọc công ty qua `cash_closings`. */

@@ -101,14 +101,37 @@
   text-align: center;
 }
 
-.gpsIn {
-  color: var(--brand);
+.dateLine {
+  margin: 0;
+  color: var(--text-muted);
+  text-align: center;
+}
+
+/* Chấm màu trước trạng thái vùng: xanh trong vùng, đỏ ngoài vùng; chữ không dùng màu link */
+.gpsIn,
+.gpsOut {
+  color: var(--text);
   font-weight: 600;
 }
 
+.gpsIn::before,
+.gpsOut::before {
+  content: '';
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  margin-right: 6px;
+  border-radius: 50%;
+  background: var(--success-fg);
+  vertical-align: 1px;
+}
+
+.gpsOut::before {
+  background: var(--danger-fg);
+}
+
 .gpsOut {
-  color: var(--warn-fg);
-  font-weight: 600;
+  color: var(--danger-fg);
 }
 
 .guide {
@@ -128,23 +151,138 @@
   margin: 6px 0 0;
 }
 
-.choices {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: center;
-  gap: 6px;
-  margin-top: 14px;
+/* Thẻ ca sẽ vào (ngày có lịch) */
+.shiftCard {
+  position: relative;
+  margin-top: 16px;
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  text-align: left;
 }
 
-.chosenShift {
-  margin: 10px 0 0;
+.shiftCardHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 16px;
+}
+
+.shiftCardTime {
+  margin: 2px 0 0;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.shiftCardIn {
+  margin: 6px 0 0;
   font-size: 14px;
+}
+
+.shiftCard .note {
+  text-align: left;
+}
+
+/* Gấp đôi lớp để thắng padding của nút AntD */
+.shiftCard .shiftCardLink {
+  height: auto;
+  margin-top: 6px;
+  padding: 0;
+}
+
+.badge {
+  flex: none;
+  padding: 1px 8px;
+  border-radius: var(--radius-pill);
+  background: var(--success-bg);
+  color: var(--success-fg);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.badgeMuted {
+  background: var(--bg-app);
+  color: var(--text-muted);
+}
+
+.chooseTitle {
+  margin: 16px 0 0;
+  font-weight: 600;
   text-align: center;
+}
+
+/* Chip chọn ca: ô có viền rõ ràng, đang chọn thì nền màu quán và dấu tích */
+.choices {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(92px, 1fr));
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.chip {
+  position: relative;
+  display: grid;
+  gap: 2px;
+  justify-items: center;
+  min-height: 64px;
+  padding: 10px 6px;
+  border: 1.5px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+
+.chip[aria-pressed='true'] {
+  border-color: var(--brand);
+  background: var(--brand);
+  color: var(--surface);
+}
+
+.chip:focus-visible {
+  outline: 2px solid var(--brand);
+  outline-offset: 2px;
+}
+
+.chipPast:not([aria-pressed='true']) {
+  opacity: 0.5;
+}
+
+.chipCheck {
+  position: absolute;
+  top: 5px;
+  right: 5px;
+  font-size: 14px;
+}
+
+.chipName {
+  font-weight: 700;
+}
+
+.chipTime {
+  font-size: 13px;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.chipTag {
+  font-size: 11px;
+  opacity: 0.8;
 }
 
 .note {
   margin: 8px 0 0;
   color: var(--warn-fg);
+  font-size: 13px;
+  text-align: center;
+}
+
+.info {
+  margin: 6px 0 0;
+  color: var(--text-muted);
   font-size: 13px;
   text-align: center;
 }
@@ -1366,6 +1504,30 @@
   width: 1px;
   height: 1px;
   opacity: 0;
+}
+
+/* Đối chiếu giao ca và kết quả xử lý sổ: khớp xanh, lệch đỏ */
+.checkOk,
+.checkOff {
+  margin: 4px 0 0;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.checkOk {
+  color: var(--success-fg);
+}
+
+.checkOff {
+  color: var(--danger-fg);
+}
+
+/* Dòng nhắc hạn sửa trong hộp xác nhận chốt két, trải hết hai cột */
+.cashLines .confirmNote {
+  grid-column: 1 / -1;
+  color: var(--text-muted);
+  font-size: 13px;
+  text-align: left;
 }
 
 .cashReceive {

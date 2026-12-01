@@ -80,6 +80,7 @@ const MATRIX: { method: string; path: string; allowed: Role[]; body?: unknown }[
   { method: 'GET', path: '/cash-closings', allowed: ['admin'] },
   { method: 'POST', path: `/cash-closings/${NIL}/review`, allowed: ['admin'], body: {} },
   { method: 'POST', path: `/cash-closings/${NIL}/envelope`, allowed: ['admin'] },
+  { method: 'PATCH', path: `/cash-closings/${NIL}/opening`, allowed: ['admin'], body: {} },
   { method: 'GET', path: '/penalty-rules', allowed: ['manager', 'hr', 'admin'] },
   { method: 'POST', path: '/penalty-rules', allowed: ['admin'], body: {} },
   { method: 'PATCH', path: `/penalty-rules/${NIL}`, allowed: ['admin'], body: {} },
