@@ -2,12 +2,14 @@
 
 import { useEffect, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
-import { App, Button, Tag } from 'antd';
+import { App, Button } from 'antd';
+import { CheckCircleFilled, WarningFilled } from '@ant-design/icons';
 import { useToast } from '@/components/common/useToast';
 import { apiRequest } from '@/lib/api/client';
 import { nearestZone, type GeoSample } from '@/lib/domain/geo';
-import { nearestShift } from '@/lib/domain/shift';
-import { formatClock } from '@/lib/format';
+import { vietnamToday } from '@/lib/domain/date';
+import { earlyIfOutAt, lateIfInAt, nearestShift, shiftPhase, type ShiftPhase } from '@/lib/domain/shift';
+import { formatClock, formatDayLabel, formatDuration, formatLongDay } from '@/lib/format';
 import type { AppHome, PunchResult } from '@/lib/services/attendance';
 import { CashCard } from './CashCard';
 import { InventoryCard } from './InventoryCard';
@@ -70,6 +72,57 @@ function GpsStatus({ geo, home, onRetry }: GpsStatusProps) {
   );
 }
 
+type ShiftHintProps = { phase: ShiftPhase | null; lateMin: number; endTime: string };
+
+/** Báo trước khi bấm VÀO CA: muộn bao lâu, hay ca đã hết. Số thật do server tính sau khi bấm. */
+function ShiftHint({ phase, lateMin, endTime }: ShiftHintProps) {
+  if (phase === 'past') return <p className={styles.note}>Ca đã kết thúc lúc {endTime}</p>;
+  if (lateMin > 0) {
+    return (
+      <p className={styles.note}>
+        <WarningFilled /> Đã quá giờ vào {formatDuration(lateMin)}
+      </p>
+    );
+  }
+  return null;
+}
+
+type OpenShiftCardProps = { shift: NonNullable<AppHome['openShift']>; home: AppHome };
+
+/** Thẻ ca đang làm khi chờ RA CA: ca nào, vào lúc mấy giờ, ra bây giờ có bị về sớm không. */
+function OpenShiftCard({ shift, home }: OpenShiftCardProps) {
+  // Màn cha vẽ lại mỗi khi đồng hồ sang phút mới, thẻ tính lại theo giờ đó
+  const now = new Date();
+  const endAt = new Date(shift.endAt);
+  const earlyMin = earlyIfOutAt(shift, endAt, now, home.graceMode);
+  const inDay = vietnamToday(new Date(shift.inAt));
+  return (
+    <div className={styles.shiftCard}>
+      <div className={styles.shiftCardHead}>
+        <strong>{shift.name}</strong>
+        {shift.scheduled === true ? <span className={styles.badge}>Theo lịch</span> : null}
+        {shift.scheduled === false ? (
+          <span className={`${styles.badge} ${styles.badgeMuted}`}>Ngoài lịch · chờ duyệt</span>
+        ) : null}
+      </div>
+      <p className={styles.shiftCardTime}>
+        {shift.startTime} – {shift.endTime}
+      </p>
+      <p className={styles.shiftCardIn}>
+        Đã vào lúc {formatClock(shift.inAt)}
+        {inDay === home.date ? '' : ` · ${formatDayLabel(inDay)}`}
+      </p>
+      {earlyMin > 0 ? (
+        <p className={styles.note}>
+          <WarningFilled /> Ra bây giờ là về sớm {formatDuration(earlyMin)}
+        </p>
+      ) : now >= endAt ? (
+        <p className={styles.shiftCardIn}>Đã hết giờ ca lúc {shift.endTime}</p>
+      ) : null}
+    </div>
+  );
+}
+
 function resultLines({ type, inZone, distanceM, record }: PunchResult): string[] {
   const zone = inZone
     ? []
@@ -120,6 +173,10 @@ export function PunchScreen({ home, brandColor, reloadKey }: PunchScreenProps) {
   const selectedShift = home.choices.find(({ id }) => id === selected) ?? null;
   const offSchedule = selected !== null && !scheduledIds.includes(selected);
   const showChoices = chooses && (scheduled.length === 0 || choosingOther);
+  const phase = selectedShift ? shiftPhase(selectedShift, clock) : null;
+  const lateMin = selectedShift ? lateIfInAt(selectedShift, clock, home.graceMode) : 0;
+  // Vừa VÀO CA thì chờ tải lại mới có ca đang mở
+  const inShift = action === 'out' ? home.openShift : null;
 
   const followSchedule = () => {
     setPicked(null);
@@ -191,41 +248,92 @@ export function PunchScreen({ home, brandColor, reloadKey }: PunchScreenProps) {
     <main className={styles.body}>
       <div className={styles.card}>
         <p className={styles.clock}>{clock}</p>
+        <p className={styles.dateLine}>{formatLongDay(home.date)}</p>
         {home.isOff ? <p className={styles.today}>Hôm nay bạn được cho nghỉ</p> : null}
-        {!home.isOff && home.shifts.length === 0 ? <p className={styles.today}>Hôm nay không có ca</p> : null}
-        {home.shifts.map(({ id, name, startTime, endTime }) => (
-          <p key={id} className={styles.today}>
-            {name} · {startTime}–{endTime}
-          </p>
-        ))}
-        <GpsStatus geo={geo} home={home} onRetry={() => setAttempt(attempt + 1)} />
+        {/* Đang chọn ca hoặc đang trong ca thì thẻ ca bên dưới đã nói ca nào, không ghi lịch lần nữa */}
+        {!chooses && !inShift && !home.isOff && home.shifts.length === 0 ? (
+          <p className={styles.today}>Hôm nay không có ca</p>
+        ) : null}
+        {!chooses && !inShift
+          ? home.shifts.map(({ id, name, startTime, endTime }) => (
+              <p key={id} className={styles.today}>
+                {name} · {startTime}–{endTime}
+              </p>
+            ))
+          : null}
+
+        {inShift ? <OpenShiftCard shift={inShift} home={home} /> : null}
 
         {chooses && !showChoices && selectedShift ? (
-          <p className={styles.chosenShift}>
-            Vào {selectedShift.name} · {selectedShift.startTime}–{selectedShift.endTime}
-            <Button type="link" size="small" onClick={() => setChoosingOther(true)}>
-              Làm ca khác
+          <div className={styles.shiftCard}>
+            <div className={styles.shiftCardHead}>
+              <strong>{selectedShift.name}</strong>
+              <span className={styles.badge}>Theo lịch</span>
+            </div>
+            <p className={styles.shiftCardTime}>
+              {selectedShift.startTime} – {selectedShift.endTime}
+            </p>
+            <ShiftHint phase={phase} lateMin={lateMin} endTime={selectedShift.endTime} />
+            <Button
+              type="link"
+              size="small"
+              className={styles.shiftCardLink}
+              onClick={() => setChoosingOther(true)}
+            >
+              Đổi ca
             </Button>
-          </p>
-        ) : null}
-        {showChoices ? (
-          <div className={styles.choices} role="group" aria-label="Chọn ca">
-            {home.choices.map(({ id, code, startTime, endTime }) => (
-              <Tag.CheckableTag key={id} checked={selected === id} onChange={() => setPicked(id)}>
-                {code} {startTime}–{endTime}
-              </Tag.CheckableTag>
-            ))}
           </div>
         ) : null}
-        {showChoices && scheduled.length > 0 ? (
-          <p className={styles.chosenShift}>
-            <Button type="link" size="small" onClick={followSchedule}>
-              Theo lịch
-            </Button>
-          </p>
+
+        {showChoices ? (
+          <>
+            <p className={styles.chooseTitle}>
+              {scheduled.length === 0 ? 'Hôm nay bạn không có lịch, chọn ca sẽ làm' : 'Chọn ca sẽ làm'}
+            </p>
+            <div className={styles.choices} role="group" aria-label="Chọn ca">
+              {home.choices.map((shift) => {
+                const chipPhase = shiftPhase(shift, clock);
+                const tag = [
+                  scheduledIds.includes(shift.id) ? 'Theo lịch' : null,
+                  chipPhase === 'past' ? 'Đã qua' : chipPhase === 'current' ? 'Đang diễn ra' : null,
+                ]
+                  .filter(Boolean)
+                  .join(' · ');
+                return (
+                  <button
+                    key={shift.id}
+                    type="button"
+                    aria-pressed={selected === shift.id}
+                    className={`${styles.chip} ${chipPhase === 'past' ? styles.chipPast : ''}`}
+                    onClick={() => setPicked(shift.id)}
+                  >
+                    {selected === shift.id ? <CheckCircleFilled className={styles.chipCheck} /> : null}
+                    <span className={styles.chipName}>{shift.name}</span>
+                    <span className={styles.chipTime}>
+                      {shift.startTime}–{shift.endTime}
+                    </span>
+                    {tag ? <span className={styles.chipTag}>{tag}</span> : null}
+                  </button>
+                );
+              })}
+            </div>
+            {selectedShift ? (
+              <ShiftHint phase={phase} lateMin={lateMin} endTime={selectedShift.endTime} />
+            ) : (
+              <p className={styles.note}>Chọn ca trước khi vào</p>
+            )}
+            {offSchedule ? <p className={styles.info}>Ca ngoài lịch, quản lý sẽ duyệt</p> : null}
+            {scheduled.length > 0 ? (
+              <p className={styles.info}>
+                <Button type="link" size="small" onClick={followSchedule}>
+                  Về ca theo lịch
+                </Button>
+              </p>
+            ) : null}
+          </>
         ) : null}
-        {chooses && offSchedule ? <p className={styles.note}>Ca này ngoài lịch, quản lý sẽ duyệt</p> : null}
-        {chooses && selected === null ? <p className={styles.note}>Chọn ca trước khi vào</p> : null}
+
+        <GpsStatus geo={geo} home={home} onRetry={() => setAttempt(attempt + 1)} />
 
         <div className={styles.punchRing}>
           <button

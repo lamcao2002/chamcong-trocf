@@ -1,18 +1,29 @@
 import 'server-only';
-import { and, asc, desc, eq, gte, inArray, isNotNull, isNull, lte, ne, or, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, gte, inArray, isNotNull, isNull, lte, or, sql } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
 import { ApiError, notFound } from '@/lib/api/errors';
 import { isUniqueViolation } from '@/lib/api/server';
 import { writeAudit, type Tx } from '@/lib/audit';
 import { scopeToCompany, type AuthContext } from '@/lib/auth/policy';
 import { getDb } from '@/lib/db/client';
-import { cashClosingCounts, cashClosings, cashExpenses, employees } from '@/lib/db/schema';
 import {
+  cashClosingCounts,
+  cashClosings,
+  cashExpenses,
+  cashPhotos,
+  cashReceiveAttempts,
+  employees,
+} from '@/lib/db/schema';
+import {
+  CANCEL_RECEIVE_MINUTES,
   cashDiff,
   countedTotal,
   DENOMINATIONS,
   envelopeFits,
   expectedTotal,
+  isCleanClosing,
+  MAX_RECEIVE_ATTEMPTS,
+  openingCheck,
   remainingCash,
   type NoteCounts,
 } from '@/lib/domain/cash';
@@ -20,9 +31,22 @@ import { vietnamToday } from '@/lib/domain/date';
 import { REQUEST_EDIT_MINUTES } from '@/lib/domain/request-window';
 import { addDays } from '@/lib/engine/time';
 import { formatDate, formatMoney } from '@/lib/format';
-import type { CashCloseInput, CashListQuery, CashReceiveInput, CashReviewInput } from '@/lib/validation/cash';
+import type {
+  CashCloseInput,
+  CashListQuery,
+  CashOpeningInput,
+  CashReceiveInput,
+  CashReviewInput,
+} from '@/lib/validation/cash';
 import { actorOf } from './actor';
-import { attachPhotos, discardDetached, photoViews, readPhoto, storePhoto } from './cash-photos';
+import {
+  attachPhotos,
+  discardDetached,
+  photoViews,
+  readPhoto,
+  removePhotoFiles,
+  storePhoto,
+} from './cash-photos';
 import { currentShift } from './inventory';
 import { canKeepStock } from './inventory-stock';
 import { notify } from './notifications';
@@ -61,9 +85,31 @@ function editableUntil({ status, closedAt }: Pick<ClosingRow, 'status' | 'closed
   return now < until ? until : null;
 }
 
+const cancelUntil = ({ receivedAt }: Pick<ClosingRow, 'receivedAt'>) =>
+  new Date(receivedAt.getTime() + CANCEL_RECEIVE_MINUTES * MINUTE_MS);
+
+/** Đối chiếu giao ca của một sổ, tính lại từ sổ ca trước mỗi lần đọc. */
+function openingOf(closing: ClosingRow, previous: QueryRow | undefined) {
+  // Sổ nhận trước khi có đếm mù: so với số sổ trước đã chụp lúc nhận
+  if (!closing.previousClosingId || !previous) {
+    const snapshot =
+      closing.openingExpected === null ? null : { counted: closing.openingExpected, envelope: 0 };
+    return { ...openingCheck(closing.opening, snapshot), previous: null };
+  }
+  return {
+    ...openingCheck(closing.opening, previous.closing),
+    previous: {
+      date: previous.closing.date,
+      shiftName: previous.closing.shiftName,
+      closerName: previous.closerName,
+    },
+  };
+}
+
 /**
  * Sổ kèm số tờ, các khoản chi, ảnh và tên người; `remaining` là tiền để lại cho ca sau. `canSeePhotos`
- * chọn sổ nào người xem được thấy ảnh phiếu POS.
+ * chọn sổ nào người xem được thấy ảnh phiếu POS. Sổ khớp cả đầu ca lẫn cuối ca hết hạn sửa thì `status`
+ * là `confirmed` (tự xác nhận) dù trong CSDL vẫn là `submitted`.
  */
 async function withDetail(
   db: Reader,
@@ -72,10 +118,12 @@ async function withDetail(
   canSeePhotos: (closing: ClosingRow) => boolean = () => true,
 ) {
   const ids = rows.map(({ closing }) => closing.id);
+  const previousIds = [...new Set(rows.flatMap(({ closing }) => closing.previousClosingId ?? []))];
   const visible = new Set(
     rows.filter(({ closing }) => canSeePhotos(closing)).map(({ closing }) => closing.id),
   );
-  const [counts, expenses, photosOf] = await Promise.all([
+  const [previousRows, counts, expenses, photosOf] = await Promise.all([
+    previousIds.length === 0 ? [] : closingQuery(db).where(inArray(cashClosings.id, previousIds)),
     ids.length === 0
       ? []
       : db.select().from(cashClosingCounts).where(inArray(cashClosingCounts.closingId, ids)),
@@ -88,50 +136,116 @@ async function withDetail(
           .orderBy(asc(cashExpenses.sortOrder)),
     photoViews(db, ids, (id) => visible.has(id)),
   ]);
-  return rows.map(({ closing, receiverName, closerName, reviewerName, collectorName }) => ({
-    ...closing,
-    receiverName,
-    closerName,
-    reviewerName,
-    collectorName,
-    receivedAt: closing.receivedAt.toISOString(),
-    closedAt: closing.closedAt?.toISOString() ?? null,
-    reviewedAt: closing.reviewedAt?.toISOString() ?? null,
-    envelopeCollectedAt: closing.envelopeCollectedAt?.toISOString() ?? null,
-    createdAt: closing.createdAt.toISOString(),
-    remaining: closing.counted === null ? null : remainingCash(closing.counted, closing.envelope),
-    /** Lệch giao ca: đầu ca đếm được trừ đầu ca theo sổ trước. */
-    openingDiff: closing.openingExpected === null ? null : closing.opening - closing.openingExpected,
-    editableUntil: editableUntil(closing, now)?.toISOString() ?? null,
-    /** Người chốt còn sửa được: trong 10 phút đầu, hoặc quản trị yêu cầu sửa. */
-    canEdit: closing.status === 'returned' || editableUntil(closing, now) !== null,
-    counts: Object.fromEntries(
-      counts
+  return rows.map(({ closing, receiverName, closerName, reviewerName, collectorName }) => {
+    const opening = openingOf(
+      closing,
+      previousRows.find((row) => row.closing.id === closing.previousClosingId),
+    );
+    const until = editableUntil(closing, now);
+    const autoConfirmed =
+      closing.status === 'submitted' && !until && isCleanClosing(closing.diff, opening.check);
+    return {
+      ...closing,
+      status: autoConfirmed ? ('confirmed' as const) : closing.status,
+      /** Sổ khớp, hết hạn sửa nên tự xác nhận, không cần Quản trị viên bấm. */
+      autoConfirmed,
+      receiverName,
+      closerName,
+      reviewerName,
+      collectorName,
+      receivedAt: closing.receivedAt.toISOString(),
+      closedAt: closing.closedAt?.toISOString() ?? null,
+      reviewedAt: closing.reviewedAt?.toISOString() ?? null,
+      envelopeCollectedAt: closing.envelopeCollectedAt?.toISOString() ?? null,
+      createdAt: closing.createdAt.toISOString(),
+      remaining: closing.counted === null ? null : remainingCash(closing.counted, closing.envelope),
+      /** Tiền ca trước để lại, tính lại từ sổ ca trước; null khi không có sổ trước hoặc ca trước chưa chốt. */
+      openingExpected: opening.expected,
+      /** Lệch giao ca: đầu ca đếm được trừ tiền ca trước để lại. */
+      openingDiff: opening.diff,
+      openingCheck: opening.check,
+      previous: opening.previous,
+      editableUntil: until?.toISOString() ?? null,
+      /** Người chốt còn sửa được: trong 10 phút đầu, hoặc quản trị yêu cầu sửa. */
+      canEdit: closing.status === 'returned' || until !== null,
+      /** Còn huỷ nhận két được: chưa chốt và trong 10 phút từ lúc nhận. Chỉ người nhận được huỷ. */
+      canCancel: closing.status === 'received' && now < cancelUntil(closing),
+      counts: Object.fromEntries(
+        counts
+          .filter((row) => row.closingId === closing.id)
+          .map(({ denomination, notes }) => [denomination, notes]),
+      ) as NoteCounts,
+      expenses: expenses
         .filter((row) => row.closingId === closing.id)
-        .map(({ denomination, notes }) => [denomination, notes]),
-    ) as NoteCounts,
-    expenses: expenses
-      .filter((row) => row.closingId === closing.id)
-      .map(({ id, amount, reason }) => ({ id, amount, reason })),
-    ...photosOf(closing.id),
-  }));
+        .map(({ id, amount, reason }) => ({ id, amount, reason })),
+      ...photosOf(closing.id),
+    };
+  });
 }
 
 export type CashClosingView = Awaited<ReturnType<typeof withDetail>>[number];
 
-/** Sổ đã chốt gần nhất của quán: đầu ca của ca sau lấy từ sổ này. */
-async function latestClosed(db: Reader, companyId: string, exceptId?: string) {
+/**
+ * Sổ ca trước để đối chiếu khi nhận két: sổ nhận két gần nhất của quán. Sổ đó chưa chốt thì chưa so
+ * được, khi ca trước chốt muộn lệch mới hiện.
+ */
+async function latestBook(db: Reader, companyId: string) {
   const [row] = await closingQuery(db)
-    .where(
-      and(
-        eq(cashClosings.companyId, companyId),
-        isNotNull(cashClosings.closedAt),
-        exceptId ? ne(cashClosings.id, exceptId) : undefined,
-      ),
-    )
-    .orderBy(desc(cashClosings.closedAt))
+    .where(eq(cashClosings.companyId, companyId))
+    .orderBy(desc(cashClosings.receivedAt))
     .limit(1);
   return row ?? null;
+}
+
+/** Các lần nhận két đếm lệch của mình trong ca này, cũ trước. */
+const attemptsOf = (db: Reader, ctx: AuthContext, shift: Shift) =>
+  db
+    .select({ amount: cashReceiveAttempts.amount })
+    .from(cashReceiveAttempts)
+    .where(
+      and(
+        eq(cashReceiveAttempts.employeeId, ctx.employee.id),
+        eq(cashReceiveAttempts.date, shift.date),
+        sql`${cashReceiveAttempts.shiftId} is not distinct from ${shift.shiftId}`,
+      ),
+    )
+    .orderBy(asc(cashReceiveAttempts.createdAt));
+
+/** Quản trị viên đang làm của quán: nhận báo lệch giao ca. */
+const activeAdmins = (db: Reader, companyId: string) =>
+  db
+    .select({ id: employees.id })
+    .from(employees)
+    .where(
+      and(eq(employees.companyId, companyId), eq(employees.role, 'admin'), eq(employees.status, 'active')),
+    );
+
+const shortfall = (diff: number) => (diff < 0 ? `thiếu ${formatMoney(-diff)}` : `dư ${formatMoney(diff)}`);
+const bookLabel = ({ shiftName, date }: Pick<ClosingRow, 'shiftName' | 'date'>) =>
+  `${shiftName} ${formatDate(date).slice(0, 5)}`;
+
+/** Báo Quản trị viên (và người chốt ca trước nếu có) khi đầu ca của `book` lệch tiền ca trước để lại. */
+async function notifyHandoverGap(
+  tx: Tx,
+  companyId: string,
+  book: ClosingRow,
+  previous: ClosingRow,
+  diff: number,
+  extra: readonly (string | null)[] = [],
+) {
+  const admins = await activeAdmins(tx, companyId);
+  const people = [...new Set([...admins.map(({ id }) => id), ...extra.flatMap((id) => id ?? [])])];
+  await notify(
+    tx,
+    people.map((employeeId) => ({
+      companyId,
+      employeeId,
+      kind: 'cash' as const,
+      title: 'Lệch giao ca',
+      body: `${bookLabel(book)} nhận két ${shortfall(diff)} so với sổ ${bookLabel(previous)}`,
+      href: '/app/so-chot-ca',
+    })),
+  );
 }
 
 /** Sổ của ca đang làm, theo ngày và ca của lần VÀO CA. */
@@ -154,39 +268,69 @@ async function cashShift(db: Reader, ctx: AuthContext, now: Date): Promise<Shift
 
 // ——— App nhân viên ———
 
-/** Thẻ Két tiền ở màn Chấm công: sổ của ca này, và sổ chốt liền trước để đối chiếu đầu ca. */
+/**
+ * Thẻ Két tiền ở màn Chấm công: sổ của ca này; chưa nhận két thì ca trước là ca nào (không kèm số tiền,
+ * nhận két là đếm mù), còn mấy lượt đếm, và số lệch khi đã đếm lệch đủ lượt.
+ */
 export async function getMyCash(ctx: AuthContext, now: Date = new Date()) {
   const db = getDb();
   const shift = await currentShift(db, ctx, now);
   const canUse = await canKeepStock(db, ctx);
-  if (!shift || !canUse) return { shift: null, canUse, closing: null, previous: null };
+  if (!shift || !canUse) return { shift: null, canUse, closing: null, previous: null, receive: null };
+  const shiftView = { date: shift.date, shiftName: shift.shiftName };
 
   const [current] = await closingQuery(db).where(sameShift(ctx.company.id, shift.date, shift.shiftId));
-  const [closing] = current ? await withDetail(db, [current], now) : [null];
-  const before = await latestClosed(db, ctx.company.id, current?.closing.id);
-  // Ca trước chỉ thấy số giao lại két, không thấy khoản chi hay ghi chú
-  const previous = before
-    ? {
-        date: before.closing.date,
-        shiftName: before.closing.shiftName,
-        closerName: before.closerName,
-        counted: before.closing.counted!,
-        envelope: before.closing.envelope,
-        remaining: remainingCash(before.closing.counted!, before.closing.envelope),
-      }
-    : null;
-  return { shift: { date: shift.date, shiftName: shift.shiftName }, canUse, closing, previous };
+  if (current) {
+    const [closing] = await withDetail(db, [current], now);
+    const canCancel = closing!.canCancel && closing!.receiverId === ctx.employee.id;
+    return { shift: shiftView, canUse, closing: { ...closing!, canCancel }, previous: null, receive: null };
+  }
+
+  const [before, attempts] = await Promise.all([latestBook(db, ctx.company.id), attemptsOf(db, ctx, shift)]);
+  const last = attempts.at(-1);
+  const gap =
+    before && last && attempts.length >= MAX_RECEIVE_ATTEMPTS
+      ? openingCheck(last.amount, before.closing).diff
+      : null;
+  return {
+    shift: shiftView,
+    canUse,
+    closing: null,
+    previous: before
+      ? {
+          date: before.closing.date,
+          shiftName: before.closing.shiftName,
+          closerName: before.closerName,
+          closed: before.closing.closedAt !== null,
+        }
+      : null,
+    receive: {
+      attemptsLeft: Math.max(0, MAX_RECEIVE_ATTEMPTS - attempts.length),
+      /** Đã đếm lệch đủ lượt: số đếm lần cuối và lệch bao nhiêu, nhận két với số này kèm lý do. */
+      mismatch: gap ? { counted: last!.amount, diff: gap } : null,
+    },
+  };
 }
 
 export type MyCashView = Awaited<ReturnType<typeof getMyCash>>;
 
+export type ReceiveOutcome =
+  | { outcome: 'received'; closing: ClosingRow }
+  | { outcome: 'recount'; attemptsLeft: number }
+  | { outcome: 'mismatch'; counted: number; diff: number };
+
 /**
- * Nhận két đầu ca. Đầu ca theo sổ trước; đếm khác thì gửi số đếm và lý do (lệch giao ca), sổ này tính
- * từ số đếm thật. Chưa có sổ trước thì người nhận tự nhập.
+ * Nhận két đầu ca, đếm mù: so tổng đếm được với tiền ca trước để lại. Khớp, không có sổ trước hoặc ca
+ * trước chưa chốt thì nhận luôn. Lệch thì ghi một lượt và bảo đếm lại; lệch đủ lượt thì cho biết lệch bao
+ * nhiêu, chỉ nhận được với số đếm lần cuối kèm lý do, rồi báo Quản trị viên và người chốt ca trước.
  */
-export async function receiveCash(ctx: AuthContext, input: CashReceiveInput, now: Date = new Date()) {
+export async function receiveCash(
+  ctx: AuthContext,
+  input: CashReceiveInput,
+  now: Date = new Date(),
+): Promise<ReceiveOutcome> {
   try {
-    return await getDb().transaction(async (tx) => {
+    return await getDb().transaction(async (tx): Promise<ReceiveOutcome> => {
       const shift = await cashShift(tx, ctx, now);
       const [existing] = await tx
         .select({ id: cashClosings.id })
@@ -194,15 +338,52 @@ export async function receiveCash(ctx: AuthContext, input: CashReceiveInput, now
         .where(sameShift(ctx.company.id, shift.date, shift.shiftId));
       if (existing) throw new ApiError(409, 'Ca này đã có người nhận két');
 
-      const before = await latestClosed(tx, ctx.company.id);
-      const expected = before ? remainingCash(before.closing.counted!, before.closing.envelope) : null;
-      const opening = input.opening ?? expected;
-      if (opening === null) {
-        throw new ApiError(400, 'Chưa có sổ trước, nhập số tiền đầu ca', { opening: 'Nhập số tiền đầu ca' });
+      const before = await latestBook(tx, ctx.company.id);
+      const previous = before?.closing ?? null;
+      const attempts = await attemptsOf(tx, ctx, shift);
+      const last = attempts.at(-1);
+      const lastGap =
+        last && attempts.length >= MAX_RECEIVE_ATTEMPTS ? openingCheck(last.amount, previous).diff : null;
+
+      let opening: number;
+      if (input.acceptMismatch) {
+        if (!last || attempts.length < MAX_RECEIVE_ATTEMPTS) {
+          throw new ApiError(409, 'Đếm két rồi nhập tổng số tiền');
+        }
+        opening = last.amount;
+      } else if (lastGap) {
+        // Đã biết lệch bao nhiêu thì không cho nhập số khác nữa
+        return { outcome: 'mismatch', counted: last!.amount, diff: lastGap };
+      } else {
+        opening = input.opening!;
+        const { check, diff } = openingCheck(opening, previous);
+        if (check === 'mismatch') {
+          await tx.insert(cashReceiveAttempts).values({
+            companyId: ctx.company.id,
+            employeeId: ctx.employee.id,
+            date: shift.date,
+            shiftId: shift.shiftId,
+            amount: opening,
+          });
+          await writeAudit(tx, actorOf(ctx), {
+            action: 'cash_closing.receive_mismatch',
+            entity: 'cash_closing',
+            entityId: previous!.id,
+            after: {
+              date: shift.date,
+              shiftId: shift.shiftId,
+              amount: opening,
+              attempt: attempts.length + 1,
+            },
+          });
+          const attemptsLeft = MAX_RECEIVE_ATTEMPTS - attempts.length - 1;
+          return attemptsLeft > 0
+            ? { outcome: 'recount', attemptsLeft }
+            : { outcome: 'mismatch', counted: opening, diff: diff! };
+        }
       }
-      if (expected !== null && opening !== expected && !input.openingNote) {
-        throw new ApiError(400, 'Đầu ca khác sổ trước, ghi lý do', { openingNote: 'Ghi lý do lệch giao ca' });
-      }
+
+      const { diff } = openingCheck(opening, previous);
       const [closing] = await tx
         .insert(cashClosings)
         .values({
@@ -212,23 +393,76 @@ export async function receiveCash(ctx: AuthContext, input: CashReceiveInput, now
           shiftName: shift.shiftName ?? 'Ca ngoài lịch',
           receiverId: ctx.employee.id,
           receivedAt: now,
-          openingExpected: expected,
+          previousClosingId: previous?.id ?? null,
+          openingExpected:
+            previous?.counted == null ? null : remainingCash(previous.counted, previous.envelope),
           opening,
-          openingNote: opening === expected ? null : input.openingNote,
+          openingNote: diff ? input.openingNote : null,
         })
         .returning();
+      if (diff && previous) {
+        await notifyHandoverGap(tx, ctx.company.id, closing!, previous, diff, [
+          previous.closerId === ctx.employee.id ? null : previous.closerId,
+        ]);
+      }
       await writeAudit(tx, actorOf(ctx), {
         action: 'cash_closing.receive',
         entity: 'cash_closing',
         entityId: closing!.id,
         after: closing,
       });
-      return closing!;
+      return { outcome: 'received', closing: closing! };
     });
   } catch (error) {
     // Hai pha chế cùng bấm nhận: chỉ một sổ cho mỗi ca
     if (isUniqueViolation(error)) throw new ApiError(409, 'Ca này đã có người nhận két');
     throw error;
+  }
+}
+
+/** Người nhận két huỷ nhận (nhầm người, nhầm ca) khi chưa chốt và trong 10 phút; ảnh đã gửi xoá theo. */
+export async function cancelReceive(ctx: AuthContext, now: Date = new Date()) {
+  const paths = await getDb().transaction(async (tx) => {
+    const shift = await cashShift(tx, ctx, now);
+    const [closing] = await tx
+      .select()
+      .from(cashClosings)
+      .where(sameShift(ctx.company.id, shift.date, shift.shiftId))
+      .for('update');
+    if (!closing) throw new ApiError(409, 'Ca này chưa nhận két');
+    if (closing.receiverId !== ctx.employee.id) {
+      throw new ApiError(403, 'Chỉ người nhận két huỷ được');
+    }
+    if (closing.status !== 'received') throw new ApiError(409, 'Đã chốt két, không huỷ được');
+    if (now >= cancelUntil(closing)) {
+      throw new ApiError(409, `Đã quá ${CANCEL_RECEIVE_MINUTES} phút từ lúc nhận két, báo Quản trị viên`);
+    }
+    const photos = await tx
+      .select({ path: cashPhotos.path })
+      .from(cashPhotos)
+      .where(eq(cashPhotos.closingId, closing.id));
+    await tx.delete(cashClosings).where(eq(cashClosings.id, closing.id));
+    await writeAudit(tx, actorOf(ctx), {
+      action: 'cash_closing.cancel',
+      entity: 'cash_closing',
+      entityId: closing.id,
+      before: closing,
+    });
+    return photos.map(({ path }) => path);
+  });
+  await removePhotoFiles(paths);
+}
+
+/**
+ * Ca sau đã nhận két theo sổ này trước khi sổ chốt (chốt muộn) hoặc sổ đổi số để lại sau khi giao: số
+ * để lại không khớp đầu ca ca sau thì báo Quản trị viên. Lệch tự hiện ở sổ ca sau vì tính lại khi đọc.
+ */
+async function warnSuccessors(tx: Tx, before: ClosingRow, after: ClosingRow) {
+  const left = remainingCash(after.counted!, after.envelope);
+  if (before.counted !== null && remainingCash(before.counted, before.envelope) === left) return;
+  const next = await tx.select().from(cashClosings).where(eq(cashClosings.previousClosingId, after.id));
+  for (const book of next.filter(({ opening }) => opening !== left)) {
+    await notifyHandoverGap(tx, after.companyId, book, after, cashDiff(book.opening, left));
   }
 }
 
@@ -272,6 +506,7 @@ async function writeClose(tx: Tx, ctx: AuthContext, closing: ClosingRow, input: 
     })
     .where(eq(cashClosings.id, closing.id))
     .returning();
+  await warnSuccessors(tx, closing, after!);
   await attachPhotos(tx, closing.id, input.photoIds, now);
   await tx.delete(cashClosingCounts).where(eq(cashClosingCounts.closingId, closing.id));
   await tx.delete(cashExpenses).where(eq(cashExpenses.closingId, closing.id));
@@ -451,10 +686,20 @@ async function lockClosing(tx: Tx, ctx: AuthContext, id: string) {
   return closing;
 }
 
-/** Xác nhận thì khoá sổ; yêu cầu sửa thì người chốt sửa rồi gửi lại. Người chốt nhận thông báo. */
-export async function reviewCash(ctx: AuthContext, id: string, { decision, note }: CashReviewInput) {
+/**
+ * Xác nhận thì khoá sổ; yêu cầu sửa thì người chốt sửa rồi gửi lại. Người chốt nhận thông báo. Sổ khớp
+ * đã tự xác nhận thì không cần xử lý.
+ */
+export async function reviewCash(
+  ctx: AuthContext,
+  id: string,
+  { decision, note }: CashReviewInput,
+  now: Date = new Date(),
+) {
   await getDb().transaction(async (tx) => {
     const closing = await lockClosing(tx, ctx, id);
+    const [view] = await withDetail(tx, await closingQuery(tx).where(eq(cashClosings.id, id)), now);
+    if (view!.autoConfirmed) throw new ApiError(409, 'Sổ khớp, đã tự xác nhận');
     if (closing.status !== 'submitted') throw new ApiError(409, 'Sổ này chưa chốt hoặc đã được xử lý');
     const [after] = await tx
       .update(cashClosings)
@@ -482,6 +727,39 @@ export async function reviewCash(ctx: AuthContext, id: string, { decision, note 
     }
     await writeAudit(tx, actorOf(ctx), {
       action: `cash_closing.${decision}`,
+      entity: 'cash_closing',
+      entityId: id,
+      before: closing,
+      after,
+    });
+  });
+}
+
+/**
+ * Quản trị viên sửa đầu ca khi nhân viên nhập nhầm (nhân viên không tự sửa được vì đã biết lệch). Sổ đã
+ * chốt thì tính lại tổng sổ sách và lệch cuối ca theo đầu ca mới.
+ */
+export async function updateOpening(ctx: AuthContext, id: string, { opening, note }: CashOpeningInput) {
+  await getDb().transaction(async (tx) => {
+    const closing = await lockClosing(tx, ctx, id);
+    const totals =
+      closing.counted === null
+        ? {}
+        : (() => {
+            const expected = expectedTotal({
+              opening,
+              cashRevenue: closing.cashRevenue ?? 0,
+              expenses: [{ amount: closing.expenseTotal ?? 0 }],
+            });
+            return { expected, diff: cashDiff(closing.counted, expected) };
+          })();
+    const [after] = await tx
+      .update(cashClosings)
+      .set({ opening, openingNote: note, ...totals })
+      .where(eq(cashClosings.id, id))
+      .returning();
+    await writeAudit(tx, actorOf(ctx), {
+      action: 'cash_closing.opening',
       entity: 'cash_closing',
       entityId: id,
       before: closing,

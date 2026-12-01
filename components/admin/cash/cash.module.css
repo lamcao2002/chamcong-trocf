@@ -148,3 +148,10 @@
 .diffOff {
   color: var(--danger-fg);
 }
+
+/* Khung sửa đầu ca trong drawer sổ */
+.openingFix {
+  display: grid;
+  gap: 8px;
+  margin-top: 8px;
+}

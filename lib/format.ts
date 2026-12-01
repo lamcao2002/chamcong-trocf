@@ -52,6 +52,21 @@ export function formatDayLabel(iso: string): string {
   return `${DAY_LABELS[weekDay(iso)]} ${day}/${month}`;
 }
 
+const WEEKDAY_NAMES = ['Chủ nhật', 'Thứ Hai', 'Thứ Ba', 'Thứ Tư', 'Thứ Năm', 'Thứ Sáu', 'Thứ Bảy'];
+
+/** Ngày ISO thành "Thứ Ba, 01/12". */
+export function formatLongDay(iso: string): string {
+  const [, month, day] = iso.split('-');
+  return `${WEEKDAY_NAMES[weekDay(iso)]}, ${day}/${month}`;
+}
+
+/** Số phút thành "4 giờ 21 phút", "45 phút", "2 giờ". */
+export function formatDuration(minutes: number): string {
+  const hours = Math.floor(minutes / 60);
+  const rest = minutes % 60;
+  return [hours ? `${hours} giờ` : '', rest || !hours ? `${rest} phút` : ''].filter(Boolean).join(' ');
+}
+
 const VIETNAM_CLOCK = new Intl.DateTimeFormat('en-GB', {
   timeZone: 'Asia/Ho_Chi_Minh',
   hour: '2-digit',

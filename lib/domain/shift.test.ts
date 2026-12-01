@@ -1,5 +1,15 @@
 import { describe, expect, it } from 'vitest';
-import { isBreakInsideShift, isOvernight, nearestShift, shiftWorkLabel, shiftWorkMinutes } from './shift';
+import {
+  earlyIfOutAt,
+  isBreakInsideShift,
+  isOvernight,
+  lateIfInAt,
+  nearestShift,
+  shiftPhase,
+  shiftSpanAround,
+  shiftWorkLabel,
+  shiftWorkMinutes,
+} from './shift';
 
 const CA1 = { startTime: '06:00', endTime: '14:00', breakStart: '10:00', breakEnd: '10:30' };
 
@@ -74,5 +84,68 @@ describe('nearestShift', () => {
 
   it('danh sách rỗng trả null', () => {
     expect(pick([], '08:00')).toBeNull();
+  });
+});
+
+describe('shiftPhase', () => {
+  const SANG = { startTime: '06:00', endTime: '12:00' };
+
+  it('chưa tới, đang diễn ra, đã qua', () => {
+    expect(shiftPhase(SANG, '05:59')).toBe('upcoming');
+    expect(shiftPhase(SANG, '06:00')).toBe('current');
+    expect(shiftPhase(SANG, '11:59')).toBe('current');
+    expect(shiftPhase(SANG, '12:00')).toBe('past');
+  });
+
+  it('ca qua đêm đang diễn ra tới hết ngày', () => {
+    expect(shiftPhase({ startTime: '22:00', endTime: '06:00' }, '23:30')).toBe('current');
+    expect(shiftPhase({ startTime: '22:00', endTime: '06:00' }, '10:00')).toBe('upcoming');
+  });
+});
+
+describe('shiftSpanAround', () => {
+  const iso = ({ startAt, endAt }: { startAt: Date; endAt: Date }) => [
+    startAt.toISOString(),
+    endAt.toISOString(),
+  ];
+
+  it('ca trong ngày, kể cả vào sớm trước giờ ca', () => {
+    const span = shiftSpanAround({ startTime: '06:00', endTime: '12:00' }, new Date('2026-11-30T22:50:00Z'));
+    expect(iso(span)).toEqual(['2026-11-30T23:00:00.000Z', '2026-12-01T05:00:00.000Z']);
+  });
+
+  it('vào ca qua đêm trước hoặc sau nửa đêm đều ra cùng một ca', () => {
+    const DEM = { startTime: '22:00', endTime: '06:00' };
+    const before = shiftSpanAround(DEM, new Date('2026-11-30T15:05:00Z')); // 22:05 ngày 30/11
+    const after = shiftSpanAround(DEM, new Date('2026-11-30T17:30:00Z')); // 00:30 ngày 01/12
+    expect(iso(before)).toEqual(['2026-11-30T15:00:00.000Z', '2026-11-30T23:00:00.000Z']);
+    expect(iso(after)).toEqual(iso(before));
+  });
+});
+
+describe('lateIfInAt', () => {
+  const SANG = { startTime: '06:00', endTime: '12:00', graceMin: 5, lateCheck: true };
+
+  it('trong phút cho phép thì không muộn', () => {
+    expect(lateIfInAt(SANG, '06:05', 'toan_bo')).toBe(0);
+  });
+
+  it('toan_bo tính từ giờ vào ca, phan_vuot chỉ tính phần vượt', () => {
+    expect(lateIfInAt(SANG, '10:21', 'toan_bo')).toBe(261);
+    expect(lateIfInAt(SANG, '10:21', 'phan_vuot')).toBe(256);
+  });
+
+  it('về sớm tính tới giờ ra, cùng luật phút cho phép', () => {
+    const end = new Date('2026-12-01T05:00:00Z'); // 12:00 giờ Việt Nam
+    expect(earlyIfOutAt(SANG, end, new Date('2026-12-01T03:54:00Z'), 'toan_bo')).toBe(66);
+    expect(earlyIfOutAt(SANG, end, new Date('2026-12-01T03:54:00Z'), 'phan_vuot')).toBe(61);
+    expect(earlyIfOutAt(SANG, end, new Date('2026-12-01T04:57:00Z'), 'toan_bo')).toBe(0);
+    expect(earlyIfOutAt(SANG, end, new Date('2026-12-01T05:30:00Z'), 'toan_bo')).toBe(0);
+  });
+
+  it('ca chưa tới, đã qua hoặc không tính muộn thì 0', () => {
+    expect(lateIfInAt(SANG, '05:30', 'toan_bo')).toBe(0);
+    expect(lateIfInAt(SANG, '13:00', 'toan_bo')).toBe(0);
+    expect(lateIfInAt({ ...SANG, lateCheck: false }, '10:21', 'toan_bo')).toBe(0);
   });
 });

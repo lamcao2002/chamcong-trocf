@@ -6,6 +6,7 @@ import type { AuthContext } from '@/lib/auth/policy';
 import { getDb } from '@/lib/db/client';
 import {
   attendanceLogs,
+  companies,
   dayRecords,
   employeeLocations,
   employees,
@@ -17,9 +18,11 @@ import {
 } from '@/lib/db/schema';
 import { vietnamToday } from '@/lib/domain/date';
 import { nearestZone } from '@/lib/domain/geo';
+import { nearestShift, shiftSpanAround } from '@/lib/domain/shift';
 import { expectedShifts } from '@/lib/engine/expected-shifts';
 import { addDays, atMinute } from '@/lib/engine/time';
 import type { EngineShift } from '@/lib/engine/types';
+import { formatClock } from '@/lib/format';
 import type { PunchInput } from '@/lib/validation/attendance';
 import { actorOf } from './actor';
 import { bindDevice, type DeviceCheck } from './device';
@@ -80,7 +83,7 @@ export async function getAppHome(ctx: AuthContext, now: Date = new Date()) {
     .where(eq(employees.id, employeeId));
   const positionId = employee?.positionId ?? null;
 
-  const [rules, allowed, zone, cell, punches] = await Promise.all([
+  const [rules, allowed, zone, cell, punches, [company]] = await Promise.all([
     loadEmployeeRules(db, [employeeId]),
     allowedShiftIds(db, [{ id: employeeId, positionId }]),
     allowedLocations(db, employeeId, positionId),
@@ -98,25 +101,47 @@ export async function getAppHome(ctx: AuthContext, now: Date = new Date()) {
         ),
       )
       .orderBy(asc(attendanceLogs.at)),
+    db.select({ graceMode: companies.graceMode }).from(companies).where(eq(companies.id, ctx.company.id)),
   ]);
 
   const rule = rules.get(employeeId)!;
   const today = expectedShifts({ date, employee: rule, schedule: cell[0] ?? null, shifts: library });
   const last = punches[punches.length - 1];
   const dayStart = atMinute(date, 0);
-  const shiftView = ({ id, code, name, startTime, endTime }: EngineShift) => ({
+  const shiftView = ({ id, code, name, startTime, endTime, graceMin, noLateCheck, calc }: EngineShift) => ({
     id,
     code,
     name,
     startTime: startTime.slice(0, 5),
     endTime: endTime.slice(0, 5),
+    /** Để báo muộn trước khi bấm VÀO CA, cùng luật với engine (`lateIfInAt`). */
+    graceMin,
+    lateCheck: !noLateCheck && calc !== 'actual',
   });
   const nameOf = (shiftId: string | null) => library.find(({ id }) => id === shiftId)?.name ?? null;
+
+  /** Ca đang mở để màn RA CA nói rõ đang ở ca nào; ca cố định không chọn lúc vào thì lấy ca lịch gần giờ vào. */
+  const openShift = (() => {
+    if (last?.type !== 'in') return null;
+    const shift =
+      library.find(({ id }) => id === last.chosenShiftId) ?? nearestShift(today.shifts, formatClock(last.at));
+    if (!shift) return null;
+    const { startAt, endAt } = shiftSpanAround(shift, last.at);
+    const startDate = vietnamToday(startAt);
+    return {
+      ...shiftView(shift),
+      inAt: last.at.toISOString(),
+      endAt: endAt.toISOString(),
+      /** Chỉ biết lịch hôm nay; ca qua đêm từ hôm trước thì null, không ghi nhãn. */
+      scheduled: startDate === date ? today.shifts.some(({ id }) => id === shift.id) : null,
+    };
+  })();
 
   return {
     date,
     now: now.toISOString(),
     shiftMode: rule.shiftMode,
+    graceMode: company!.graceMode,
     isOff: today.reason === 'off',
     shifts: today.shifts.map(shiftView),
     choices: library.filter(({ id }) => allowed.get(employeeId)?.includes(id)).map(shiftView),
@@ -125,6 +150,7 @@ export async function getAppHome(ctx: AuthContext, now: Date = new Date()) {
     nextAction: last?.type === 'in' ? ('out' as const) : ('in' as const),
     /** Ca đã chọn lúc vào: RA CA giữ nguyên ca này. */
     openShiftId: last?.type === 'in' ? last.chosenShiftId : null,
+    openShift,
     timeline: punches
       .filter(({ at }) => at >= dayStart || at === last?.at)
       .map(({ id, at, type, inZone, distanceM, chosenShiftId }) => ({

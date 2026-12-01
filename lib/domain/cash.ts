@@ -45,6 +45,34 @@ export const cashDiff = (counted: number, expected: number) => counted - expecte
 /** Tiền còn lại trong két sau khi cất phong bì: thành đầu ca của ca sau. */
 export const remainingCash = (counted: number, envelope: number) => counted - envelope;
 
+/** [Đề xuất] Số lần nhận két đếm lệch sổ ca trước; lần cuối vẫn lệch thì hiện số lệch, nhận với số đó. */
+export const MAX_RECEIVE_ATTEMPTS = 2;
+/** [Đề xuất] Người nhận két huỷ được trong chừng này phút khi chưa chốt (nhận nhầm người, nhầm ca). */
+export const CANCEL_RECEIVE_MINUTES = 10;
+
+/**
+ * Đối chiếu giao ca: `none` là không có sổ trước để so, `pending` là ca trước chưa chốt, còn lại so đầu
+ * ca đếm được với tiền ca trước để lại.
+ */
+export type OpeningCheck = 'none' | 'pending' | 'match' | 'mismatch';
+
+type PreviousCash = { counted: number | null; envelope: number };
+
+export function openingCheck(
+  opening: number,
+  previous: PreviousCash | null,
+): { check: OpeningCheck; expected: number | null; diff: number | null } {
+  if (!previous) return { check: 'none', expected: null, diff: null };
+  if (previous.counted === null) return { check: 'pending', expected: null, diff: null };
+  const expected = remainingCash(previous.counted, previous.envelope);
+  const diff = cashDiff(opening, expected);
+  return { check: diff === 0 ? 'match' : 'mismatch', expected, diff };
+}
+
+/** Sổ khớp cả đầu ca lẫn cuối ca thì tự xác nhận khi hết hạn sửa; ca trước chưa chốt thì chưa tính là khớp. */
+export const isCleanClosing = (diff: number | null, check: OpeningCheck) =>
+  diff === 0 && (check === 'match' || check === 'none');
+
 /** Sổ chốt trước mốc này thì ảnh đã quá hạn lưu. */
 export function photoExpiryCutoff(now: Date): Date {
   const cutoff = new Date(now);

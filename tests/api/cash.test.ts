@@ -93,15 +93,25 @@ const listed = async () => (await api('GET', '/cash-closings', { cookie: admin }
 /** Số tờ 1.000đ đúng bằng một số tiền: chốt khớp sổ, không lệch. */
 const exact = (amount: number) => ({ counts: { '1000': amount / 1000 } });
 
-/** Pha chế vào ca mới và nhận két theo số sổ trước để lại. */
+/** Tiền ca trước để lại theo sổ nhận két gần nhất; null khi chưa có sổ hoặc sổ đó chưa chốt. */
+const handover = async () => {
+  const [row] = await sql`select counted, envelope from cash_closings
+    where company_id = (select id from companies where code = ${COMPANY})
+    order by received_at desc limit 1`;
+  return row && row.counted !== null ? Number(row.counted) - Number(row.envelope) : null;
+};
+
+/** Pha chế vào ca mới và nhận két, đếm đúng số ca trước để lại. */
 const openShift = async () => {
   const staff = await newStaff();
   await punchIn(staff, await newShift());
-  const { previous } = await mine(staff);
-  const received = await receive(staff, previous ? {} : { opening: 893_000 });
+  const received = await receive(staff, { opening: (await handover()) ?? 893_000 });
   expect(received.status).toBe(201);
   return { staff, closing: received.body.closing };
 };
+
+/** Sổ như trang Quản trị viên thấy. */
+const row = async (id: string) => (await listed()).closings.find((closing: any) => closing.id === id);
 
 beforeAll(async () => {
   admin = await login('ha@phonho.vn');
@@ -128,16 +138,20 @@ describe('sổ chốt ca', () => {
     expect((await close(offShift)).status).toBe(409);
   });
 
-  it('nhận két rồi chốt như sổ giấy; ca sau nhận đúng tổng thực trừ phong bì', async () => {
+  it('nhận két rồi chốt như sổ giấy; ca sau đếm mù, khớp tổng thực trừ phong bì thì nhận luôn', async () => {
     const first = await newStaff();
     const shiftId = await newShift();
     await punchIn(first, shiftId);
-    const received = await receive(first, { opening: 893_000, openingNote: 'Đếm lại két đầu tuần' });
+    expect((await receive(first, {})).body.fields).toMatchObject({ opening: 'Nhập tổng số tiền đếm được' });
+    const received = await receive(first, { opening: (await handover()) ?? 893_000 });
     expect(received.status).toBe(201);
+    expect(received.body.outcome).toBe('received');
     // Pha chế thứ hai cùng ca: một người chốt cho cả ca
     const second = await newStaff();
     await punchIn(second, shiftId);
     expect((await receive(second, { opening: 893_000 })).status).toBe(409);
+    // Ca trước có thể chưa chốt: đổi đầu ca về sổ giấy cho test số tiền
+    await sql`update cash_closings set opening = 893000 where id = ${received.body.closing.id}`;
 
     expect((await close(first, { photoIds: [] })).body.fields).toMatchObject({
       photoIds: 'Chụp ảnh phiếu báo cáo từ máy POS',
@@ -158,6 +172,7 @@ describe('sổ chốt ca', () => {
       photoCount: 2,
     });
 
+    // Ca sau không thấy số ca trước để lại
     const next = await newStaff();
     await punchIn(next, await newShift());
     const view = await mine(next);
@@ -165,19 +180,149 @@ describe('sổ chốt ca', () => {
       date: closed.body.closing.date,
       shiftName: closed.body.closing.shiftName,
       closerName: expect.any(String),
-      counted: 893_000,
-      envelope: 500_000,
-      remaining: 393_000,
+      closed: true,
     });
-    // Báo lệch giao ca phải có lý do
-    expect((await receive(next, { opening: 390_000 })).body.fields).toMatchObject({
-      openingNote: 'Ghi lý do lệch giao ca',
-    });
-    const taken = await receive(next);
+    expect(view.receive).toEqual({ attemptsLeft: 2, mismatch: null });
+    const taken = await receive(next, { opening: 393_000 });
+    expect(taken.status).toBe(201);
     expect(taken.body.closing).toMatchObject({
+      previousClosingId: received.body.closing.id,
       openingExpected: 393_000,
       opening: 393_000,
       openingNote: null,
+    });
+    expect(await row(taken.body.closing.id)).toMatchObject({ openingCheck: 'match', openingDiff: 0 });
+  });
+
+  it('đếm lệch: lần đầu chỉ bảo đếm lại, đủ lượt mới hiện số lệch, nhận với số lần cuối kèm lý do', async () => {
+    const { staff: before, closing: prev } = await openShift();
+    // Sổ trước để lại 393.000đ: đầu ca và đếm cùng là sổ giấy 893.000đ, phong bì 500.000đ
+    await sql`update cash_closings set opening = 893000 where id = ${prev.id}`;
+    expect((await close(before, { envelope: 500_000 })).status).toBe(200);
+
+    const staff = await newStaff();
+    await punchIn(staff, await newShift());
+    const attempts = await auditCount('cash_closing.receive_mismatch');
+    const once = await receive(staff, { opening: 390_000 });
+    expect(once.status).toBe(200);
+    expect(once.body).toMatchObject({ outcome: 'recount', attemptsLeft: 1 });
+    expect(once.body).not.toHaveProperty('diff');
+    expect((await mine(staff)).receive).toEqual({ attemptsLeft: 1, mismatch: null });
+
+    const twice = await receive(staff, { opening: 380_000 });
+    expect(twice.body).toMatchObject({ outcome: 'mismatch', counted: 380_000, diff: -13_000 });
+    expect(await auditCount('cash_closing.receive_mismatch')).toBe(attempts + 2);
+    // Đã biết lệch thì không nhập số khác được nữa, kể cả số đúng
+    expect((await receive(staff, { opening: 393_000 })).body).toMatchObject({ outcome: 'mismatch' });
+    expect((await mine(staff)).receive.mismatch).toEqual({ counted: 380_000, diff: -13_000 });
+    expect((await receive(staff, { acceptMismatch: true })).body.fields).toMatchObject({
+      openingNote: 'Ghi lý do lệch giao ca',
+    });
+
+    const noticesBefore =
+      await sql`select count(*)::int as n from notifications where title = 'Lệch giao ca'`;
+    const taken = await receive(staff, {
+      acceptMismatch: true,
+      opening: 393_000,
+      openingNote: 'Thiếu tờ 10k',
+    });
+    expect(taken.status).toBe(201);
+    expect(taken.body.closing).toMatchObject({ opening: 380_000, openingNote: 'Thiếu tờ 10k' });
+    expect(await row(taken.body.closing.id)).toMatchObject({
+      openingCheck: 'mismatch',
+      openingExpected: 393_000,
+      openingDiff: -13_000,
+    });
+    // Quản trị viên và người chốt ca trước được báo
+    const [notice] = await sql`select body from notifications
+      where employee_id = ${before.id} and title = 'Lệch giao ca'`;
+    expect(notice!.body).toContain('thiếu 13.000đ');
+    const [after] = await sql`select count(*)::int as n from notifications where title = 'Lệch giao ca'`;
+    expect(after!.n).toBeGreaterThan(noticesBefore[0]!.n + 1);
+  });
+
+  it('ca trước chưa chốt: vẫn nhận két, chốt muộn lệch thì sổ ca sau tự hiện lệch và báo Quản trị viên', async () => {
+    const { staff: late, closing: open } = await openShift();
+    const staff = await newStaff();
+    await punchIn(staff, await newShift());
+    expect((await mine(staff)).previous).toMatchObject({ closed: false });
+    const taken = await receive(staff, { opening: 100_000 });
+    expect(taken.body.outcome).toBe('received');
+    expect(await row(taken.body.closing.id)).toMatchObject({ openingCheck: 'pending', openingDiff: null });
+
+    const notices = async () =>
+      (await sql`select count(*)::int as n from notifications where title = 'Lệch giao ca'`)[0]!.n;
+    const before = await notices();
+    expect((await close(late, exact(open.opening))).status).toBe(200);
+    expect(await row(taken.body.closing.id)).toMatchObject({
+      openingCheck: 'mismatch',
+      openingDiff: 100_000 - open.opening,
+    });
+    expect(await notices()).toBeGreaterThan(before);
+  });
+
+  it('huỷ nhận két: chỉ người nhận, khi chưa chốt và trong 10 phút', async () => {
+    const shiftId = await newShift();
+    const staff = await newStaff();
+    await punchIn(staff, shiftId);
+    const taken = await receive(staff, { opening: (await handover()) ?? 893_000 });
+    expect((await mine(staff)).closing).toMatchObject({ canCancel: true });
+    const other = await newStaff();
+    await punchIn(other, shiftId);
+    const cancel = ({ session }: Staff) => api('DELETE', '/app/cash/receive', { cookie: session });
+    expect((await mine(other)).closing).toMatchObject({ canCancel: false });
+    expect((await cancel(other)).status).toBe(403);
+
+    expect((await cancel(staff)).status).toBe(200);
+    expect(await sql`select id from cash_closings where id = ${taken.body.closing.id}`).toHaveLength(0);
+    expect((await mine(staff)).closing).toBeNull();
+
+    const again = await receive(staff, { opening: (await handover()) ?? 893_000 });
+    expect(again.status).toBe(201);
+    await sql`update cash_closings set received_at = now() - interval '11 minutes' where id = ${again.body.closing.id}`;
+    expect((await cancel(staff)).status).toBe(409);
+  });
+
+  it('sổ khớp cả đầu ca lẫn cuối ca tự xác nhận khi hết hạn sửa; sổ lệch vẫn chờ Quản trị viên', async () => {
+    const first = await openShift();
+    expect((await close(first.staff, exact(first.closing.opening))).status).toBe(200);
+    const { staff, closing } = await openShift();
+    expect((await close(staff, exact(closing.opening))).status).toBe(200);
+    expect(await row(closing.id)).toMatchObject({ status: 'submitted', autoConfirmed: false });
+    await sql`update cash_closings set closed_at = now() - interval '11 minutes' where id = ${closing.id}`;
+    expect(await row(closing.id)).toMatchObject({
+      status: 'confirmed',
+      autoConfirmed: true,
+      openingCheck: 'match',
+    });
+    expect((await review(closing.id, { decision: 'confirm' })).status).toBe(409);
+
+    const off = await openShift();
+    expect(
+      (await close(off.staff, { ...exact(off.closing.opening + 1_000), note: 'Dư tiền lẻ' })).status,
+    ).toBe(200);
+    await sql`update cash_closings set closed_at = now() - interval '11 minutes' where id = ${off.closing.id}`;
+    expect(await row(off.closing.id)).toMatchObject({ status: 'submitted', autoConfirmed: false });
+    expect((await review(off.closing.id, { decision: 'confirm' })).status).toBe(200);
+  });
+
+  it('Quản trị viên sửa đầu ca nhập nhầm, phải ghi lý do; sổ đã chốt tính lại lệch', async () => {
+    const { staff, closing } = await openShift();
+    expect((await close(staff, exact(closing.opening))).status).toBe(200);
+    const fix = (cookie: string, body: object) =>
+      api('PATCH', `/cash-closings/${closing.id}/opening`, { cookie, body });
+    expect([401, 403]).toContain((await fix(staff.session, { opening: 1, note: 'x' })).status);
+    expect((await fix(admin, { opening: closing.opening + 5_000 })).status).toBe(400);
+    const updates = await auditCount('cash_closing.opening');
+    expect(
+      (await fix(admin, { opening: closing.opening + 5_000, note: 'Nhân viên gõ thiếu số' })).status,
+    ).toBe(200);
+    expect(await auditCount('cash_closing.opening')).toBe(updates + 1);
+    expect(await row(closing.id)).toMatchObject({
+      opening: closing.opening + 5_000,
+      openingNote: 'Nhân viên gõ thiếu số',
+      expected: closing.opening + 5_000,
+      diff: -5_000,
     });
   });
 
@@ -280,14 +425,7 @@ describe('sổ chốt ca', () => {
     const next = await newStaff();
     await punchIn(next, await newShift());
     const { previous } = await mine(next);
-    expect(Object.keys(previous).sort()).toEqual([
-      'closerName',
-      'counted',
-      'date',
-      'envelope',
-      'remaining',
-      'shiftName',
-    ]);
+    expect(Object.keys(previous).sort()).toEqual(['closed', 'closerName', 'date', 'shiftName']);
 
     const removed = await api('DELETE', `/employees/${staff.id}`, {
       cookie: admin,
@@ -303,8 +441,7 @@ describe('sổ chốt ca', () => {
     const receiver = await newStaff();
     const shiftId = await newShift();
     await punchIn(receiver, shiftId);
-    const { previous } = await mine(receiver);
-    const received = await receive(receiver, previous ? {} : { opening: 893_000 });
+    const received = await receive(receiver, { opening: (await handover()) ?? 893_000 });
     const closing = received.body.closing;
     const closer = await newStaff();
     await punchIn(closer, shiftId);

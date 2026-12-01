@@ -4,10 +4,29 @@ import { isoDate, optionalText, requiredText } from './common';
 
 const cash = z.number().int('Nhập số tiền tròn đồng').min(0).max(MAX_CASH);
 
-/** Nhận két đầu ca: đếm khớp thì không gửi `opening`; khác sổ trước thì gửi số đếm và lý do. */
-export const cashReceiveSchema = z.object({
-  opening: cash.nullable().default(null),
-  openingNote: optionalText(300),
+/**
+ * Nhận két đầu ca, đếm mù: gửi tổng số tiền đếm được. Đếm lệch đủ lượt thì gửi `acceptMismatch` kèm lý do,
+ * server nhận với số đếm lần cuối nên không gửi lại số.
+ */
+export const cashReceiveSchema = z
+  .object({
+    opening: cash.nullable().default(null),
+    acceptMismatch: z.boolean().default(false),
+    openingNote: optionalText(300),
+  })
+  .refine(({ opening, acceptMismatch }) => acceptMismatch || opening !== null, {
+    message: 'Nhập tổng số tiền đếm được',
+    path: ['opening'],
+  })
+  .refine(({ openingNote, acceptMismatch }) => !acceptMismatch || Boolean(openingNote), {
+    message: 'Ghi lý do lệch giao ca',
+    path: ['openingNote'],
+  });
+
+/** Quản trị viên sửa đầu ca khi nhân viên nhập nhầm; bắt buộc ghi lý do. */
+export const cashOpeningSchema = z.object({
+  opening: cash,
+  note: requiredText(300),
 });
 
 /** Chốt két cuối ca; lệch khác 0 phải có ghi chú, kiểm ở service vì cần đầu ca. */
@@ -45,6 +64,7 @@ export const cashListQuerySchema = z.object({
 });
 
 export type CashReceiveInput = z.infer<typeof cashReceiveSchema>;
+export type CashOpeningInput = z.infer<typeof cashOpeningSchema>;
 export type CashCloseInput = z.infer<typeof cashCloseSchema>;
 export type CashReviewInput = z.infer<typeof cashReviewSchema>;
 export type CashListQuery = z.infer<typeof cashListQuerySchema>;

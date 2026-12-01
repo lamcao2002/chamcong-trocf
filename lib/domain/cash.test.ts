@@ -4,6 +4,8 @@ import {
   countedTotal,
   envelopeFits,
   expectedTotal,
+  isCleanClosing,
+  openingCheck,
   photoExpiryCutoff,
   remainingCash,
 } from './cash';
@@ -44,5 +46,33 @@ describe('sổ chốt ca', () => {
     expect(photoExpiryCutoff(new Date('2026-02-15T00:00:00Z')).toISOString()).toBe(
       '2025-11-15T00:00:00.000Z',
     );
+  });
+
+  it('đối chiếu giao ca: so đầu ca đếm được với tiền ca trước để lại', () => {
+    expect(openingCheck(393_000, { counted: 893_000, envelope: 500_000 })).toEqual({
+      check: 'match',
+      expected: 393_000,
+      diff: 0,
+    });
+    expect(openingCheck(343_000, { counted: 893_000, envelope: 500_000 })).toEqual({
+      check: 'mismatch',
+      expected: 393_000,
+      diff: -50_000,
+    });
+    expect(openingCheck(100_000, { counted: null, envelope: 0 })).toEqual({
+      check: 'pending',
+      expected: null,
+      diff: null,
+    });
+    expect(openingCheck(100_000, null)).toEqual({ check: 'none', expected: null, diff: null });
+  });
+
+  it('chỉ sổ khớp cả đầu ca lẫn cuối ca mới tự xác nhận', () => {
+    expect(isCleanClosing(0, 'match')).toBe(true);
+    expect(isCleanClosing(0, 'none')).toBe(true);
+    expect(isCleanClosing(0, 'mismatch')).toBe(false);
+    expect(isCleanClosing(0, 'pending')).toBe(false);
+    expect(isCleanClosing(1_000, 'match')).toBe(false);
+    expect(isCleanClosing(null, 'match')).toBe(false);
   });
 });
